@@ -3624,16 +3624,8 @@ do
     cSA:Dropdown("SA_Part", "Bagian bidik", {"Auto", "Badan", "Kepala", "Lengan kanan (lama)"}, "Auto", function(v) S.sa.part = v end)
     cSA:Toggle("SA_Tracer", "Garis tracer ke killer (ijo = siap, merah = ketutup)", true, function(v) S.sa.tracer = v end)
     cSA:Slider("SA_TracerW", "Tebal garis tracer", 1, 6, 2, 1, function(v) S.sa.thick = v end)
-    local cSA2 = tSurv:Group("Pistol kalibrasi (lanjutan)", 2)
-    local aimLbl, startAimLearn
-    cSA2:Dropdown("SA_TracerMode", "Tracer muncul", {"Pas aiming", "Selalu"}, "Pas aiming", function(v) S.sa.aimMode = v end)
-    aimLbl = cSA2:Label("Tombol aim: belum direkam (tracer pakai tebakan)")
-    cSA2:Button("Rekam tombol aim (tekan sekali)", function() if startAimLearn then startAimLearn() end end)
-    cSA2:Button("Hapus rekaman tombol aim", function()
-        if S.aimForget then S.aimForget() end
-    end)
-    cSA2:Slider("SA_Speed", "Kecepatan peluru (stud/dtk)", 100, 2000, 800, 50, function(v) S.sa.speed = v end)
-    cSA2:Slider("SA_Drop", "Gravitasi peluru (x gravity, 0 = lurus)", 0, 2, 0, 0.1, function(v) S.sa.drop = v end)
+    local aimLbl, startAimLearn -- grup "Pistol kalibrasi" dihapus (rekam tombol aim, speed, gravitasi): aimLbl tetap nil, startAimLearn tetap kepake internal
+    cSA:Dropdown("SA_TracerMode", "Tracer muncul", {"Pas aiming", "Selalu"}, "Pas aiming", function(v) S.sa.aimMode = v end)
 
     local function dot3(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
     local saRay = RaycastParams.new()
