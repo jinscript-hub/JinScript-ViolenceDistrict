@@ -6166,291 +6166,58 @@ xpcall(function()
     end
 end, function(e) warn("[jin] Veil lock gagal dipasang: " .. tostring(e)) end)
 
--- ===== Spectator counter: ikon mata + jumlah spectator yang lagi nonton kita =====
--- FILL: atribut/value yang dipakai game buat nandain "siapa nonton siapa" BELUM diverifikasi. Deteksi ini heuristik:
--- cari atribut / ObjectValue / StringValue / IntValue di player lain (dan karakternya) yang namanya mengandung
--- spectat/watch/observ/viewing/follow DAN nilainya nunjuk ke kita (UserId, nama, DisplayName, atau karakter kita).
--- Kalau angka tetep 0 padahal ada yang nonton, pakai tombol "Dump atribut spectator" lalu kirim hasilnya buat dipasin.
+-- ===== TES spectator: sampel CamLook + posisi spectator vs kamera kita (hipotesis: kamera spectator ngikutin target) =====
 xpcall(function()
-    local SP = {on = true, count = 0, prev = 0, log = {}, watch = {}}
-    S.sp = SP
     local tabM
     for _, t in ipairs(S.tabList) do
         if t.name == "Misc" then tabM = t break end
     end
     if not tabM then error("tab Misc ga ketemu") end
-
-    local SPKEYS = {"spectat", "watch", "observ", "viewing", "follow"}
-    local function spKey(k)
-        k = tostring(k):lower()
-        for _, w in ipairs(SPKEYS) do
-            if k:find(w, 1, true) then return true end
-        end
-        return false
-    end
-    local function isMe(v)
-        local t = typeof(v)
-        if t == "number" then return v == lp.UserId end
-        if t == "string" then return v == lp.Name or v == lp.DisplayName or v == tostring(lp.UserId) end
-        if t == "Instance" then
-            local ch = lp.Character
-            return v == lp or (ch ~= nil and (v == ch or v:IsDescendantOf(ch)))
-        end
-        return false
-    end
-    local function watchesMe(p)
-        for _, inst in ipairs({p, p.Character}) do
-            if inst then
-                for k, v in pairs(inst:GetAttributes()) do
-                    if spKey(k) and isMe(v) then return true end
-                end
-                for _, c in ipairs(inst:GetChildren()) do
-                    if (c:IsA("ObjectValue") or c:IsA("StringValue") or c:IsA("IntValue") or c:IsA("NumberValue"))
-                        and spKey(c.Name) and isMe(c.Value) then return true end
-                end
-            end
-        end
-        return false
-    end
-
-    -- ---------- listener remote spectate dari server ----------
-    -- Dump 2026-11-29 nemu ReplicatedStorage.Remotes.Game.SpectateFocus (RemoteEvent) + Remotes.Spectate.* + Game.deletespectatorgui.
-    -- BELUM TAHU apakah server ngirim ini ke client yang lagi ditonton, dan format argumennya. Listener ini ngecatet semua event
-    -- (masuk ke Dump) dan, kalau argumennya nyebut kita + pemain lain, anggap pemain lain itu nonton kita (dipangkas kalau dia bukan spectator lagi).
-    local function playersIn(v, out, depth)
-        local t = typeof(v)
-        if t == "Instance" then
-            if v:IsA("Player") then out[v] = true
-            else
-                local pl = Players:GetPlayerFromCharacter(v) or (v.Parent and Players:GetPlayerFromCharacter(v.Parent))
-                if pl then out[pl] = true end
-            end
-        elseif t == "number" then
-            local pl = Players:GetPlayerByUserId(v)
-            if pl then out[pl] = true end
-        elseif t == "string" then
-            local pl = Players:FindFirstChild(v)
-            if pl and pl:IsA("Player") then out[pl] = true end
-        elseif t == "table" and depth < 2 then
-            for _, x in pairs(v) do playersIn(x, out, depth + 1) end
-        end
-    end
-    local function ser(v, d)
-        local t = typeof(v)
-        if t == "Instance" then return v:GetFullName() end
-        if t == "table" then
-            if d >= 2 then return "{...}" end
-            local o = {}
-            for k, x in pairs(v) do
-                o[#o + 1] = tostring(k) .. "=" .. ser(x, d + 1)
-                if #o >= 8 then break end
-            end
-            return "{" .. table.concat(o, ",") .. "}"
-        end
-        return tostring(v)
-    end
-    local function onSpecEvent(rname, ...)
-        local a = table.pack(...)
-        local parts = {}
-        for i = 1, a.n do parts[i] = ser(a[i], 0):sub(1, 80) end
-        SP.log[#SP.log + 1] = ("%.1f %s(%s)"):format(os.clock(), rname, table.concat(parts, ", "))
-        if #SP.log > 40 then table.remove(SP.log, 1) end
-        local set = {}
-        for i = 1, a.n do playersIn(a[i], set, 0) end
-        if set[lp] then
-            for pl in pairs(set) do
-                if pl ~= lp then SP.watch[pl] = true end
-            end
-        end
-    end
-    task.spawn(function()
-        local rem = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 15)
-        if not rem then return end
-        local function hook(r)
-            if r and r:IsA("RemoteEvent") then
-                track(r.OnClientEvent:Connect(function(...) pcall(onSpecEvent, r.Name, ...) end))
-            end
-        end
-        local g = rem:WaitForChild("Game", 10)
-        if g then
-            hook(g:WaitForChild("SpectateFocus", 10))
-            hook(g:FindFirstChild("deletespectatorgui"))
-        end
-        local sp = rem:FindFirstChild("Spectate")
-        if sp then
-            for _, r in ipairs(sp:GetChildren()) do hook(r) end
-        end
-    end)
-
-    -- ---------- overlay: mata kecil + angka (bisa digeser) ----------
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "JinSpec"
-    gui.ResetOnSpawn = false
-    gui.IgnoreGuiInset = true
-    gui.DisplayOrder = 21
-    attach(gui)
-    local box = Instance.new("Frame")
-    box.Size = UDim2.fromOffset(58, 26)
-    box.Position = UDim2.new(0.5, 60, 0, 54)
-    box.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
-    box.BackgroundTransparency = 0.35
-    box.BorderSizePixel = 0
-    box.Active = true
-    box.Parent = gui
-    local bc = Instance.new("UICorner")
-    bc.CornerRadius = UDim.new(0, 13)
-    bc.Parent = box
-    local eye = Instance.new("Frame")
-    eye.Size = UDim2.fromOffset(18, 11)
-    eye.Position = UDim2.fromOffset(9, 7)
-    eye.BackgroundTransparency = 1
-    eye.Parent = box
-    local ec = Instance.new("UICorner")
-    ec.CornerRadius = UDim.new(0.5, 0)
-    ec.Parent = eye
-    local es = Instance.new("UIStroke")
-    es.Thickness = 1.5
-    es.Color = Color3.fromRGB(235, 235, 235)
-    es.Parent = eye
-    local pupil = Instance.new("Frame")
-    pupil.Size = UDim2.fromOffset(5, 5)
-    pupil.AnchorPoint = Vector2.new(0.5, 0.5)
-    pupil.Position = UDim2.fromScale(0.5, 0.5)
-    pupil.BackgroundColor3 = Color3.fromRGB(235, 235, 235)
-    pupil.BorderSizePixel = 0
-    pupil.Parent = eye
-    local pc = Instance.new("UICorner")
-    pc.CornerRadius = UDim.new(0.5, 0)
-    pc.Parent = pupil
-    local num = Instance.new("TextLabel")
-    num.Size = UDim2.fromOffset(24, 26)
-    num.Position = UDim2.fromOffset(30, 0)
-    num.BackgroundTransparency = 1
-    num.Font = Enum.Font.GothamBold
-    num.TextSize = 15
-    num.TextColor3 = Color3.fromRGB(235, 235, 235)
-    num.Text = "0"
-    num.Parent = box
-
-    local function paint(n)
-        local c = n > 0 and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(235, 235, 235)
-        es.Color, pupil.BackgroundColor3, num.TextColor3 = c, c, c
-        num.Text = tostring(n)
-    end
-
-    local drag = {input = nil, from = nil, start = nil}
-    track(box.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            drag.input, drag.from, drag.start = i, i.Position, box.AbsolutePosition
-        end
-    end))
-    track(UIS.InputChanged:Connect(function(i)
-        local d = drag.input
-        if not d then return end
-        local isMouse = d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement
-        if not (isMouse or i == d) then return end
-        local delta = i.Position - drag.from
-        local cam = workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-        box.Position = UDim2.fromOffset(math.clamp(drag.start.X + delta.X, 0, math.max(0, vp.X - 58)), math.clamp(drag.start.Y + delta.Y, 0, math.max(0, vp.Y - 26)))
-    end))
-    track(UIS.InputEnded:Connect(function(i)
-        local d = drag.input
-        if d and (i == d or (d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then
-            drag.input = nil
-        end
-    end))
-
-    task.spawn(function()
-        while running do
-            task.wait(0.5)
-            if SP.on then
-                local n, names, seen = 0, {}, {}
-                for _, p in ipairs(Players:GetPlayers()) do
-                    if p ~= lp then
-                        local ok, hit = pcall(watchesMe, p)
-                        if ok and hit then seen[p] = true n = n + 1 names[#names + 1] = p.DisplayName end
-                    end
-                end
-                for p in pairs(SP.watch) do
-                    if not p.Parent then
-                        SP.watch[p] = nil
-                    elseif not seen[p] then
-                        local okS, spec = pcall(isSpectator, p)
-                        if okS and spec then
-                            seen[p] = true
-                            n = n + 1
-                            names[#names + 1] = p.DisplayName
-                        else
-                            SP.watch[p] = nil
-                        end
-                    end
-                end
-                SP.count = n
-                paint(n)
-                if n > SP.prev then notify("Spectator", table.concat(names, ", ") .. " nonton lu") end
-                SP.prev = n
-            end
-        end
-    end)
-
-    -- ---------- UI ----------
-    local cSP = tabM:Group("Spectator", 1)
-    cSP:Toggle("SPC_On", "Hitung spectator yang nonton lu", true, function(v)
-        SP.on = v
-        box.Visible = v
-        if not v then SP.count, SP.prev = 0, 0 end
-    end)
-    cSP:Button("Dump atribut spectator (copy)", function()
+    local cSP = tabM:Group("Spectator (tes)", 1)
+    cSP:Button("Sampel spectator 4 dtk (copy)", function()
+        notify("Sampel spectator", "putar kamera lu pelan-pelan 4 detik")
         task.spawn(function()
             local out = {}
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= lp then
-                    local okS, spec = pcall(isSpectator, p)
-                    local line = {}
-                    if p.Team then line[#line + 1] = "Team=" .. p.Team.Name end
-                    for _, inst in ipairs({p, p.Character}) do
-                        if inst then
-                            for k, v in pairs(inst:GetAttributes()) do
-                                if spKey(k) or (okS and spec) then line[#line + 1] = ("%s.%s=%s"):format(inst.ClassName, k, tostring(v):sub(1, 60)) end
-                            end
-                            for _, c in ipairs(inst:GetChildren()) do
-                                if c:IsA("ValueBase") then line[#line + 1] = ("%s/%s(%s)=%s"):format(inst.ClassName, c.Name, c.ClassName, tostring(c.Value):sub(1, 60)) end
+            for i = 1, 8 do
+                local cam = workspace.CurrentCamera
+                local ch = lp.Character
+                local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+                local lk = cam and cam.CFrame.LookVector
+                if lk and hrp then
+                    out[#out + 1] = ("#%d me look=(%.2f,%.2f,%.2f) pos=(%.0f,%.0f,%.0f)"):format(i, lk.X, lk.Y, lk.Z, hrp.Position.X, hrp.Position.Y, hrp.Position.Z)
+                    for _, p in ipairs(Players:GetPlayers()) do
+                        if p ~= lp then
+                            local okS, spec = pcall(isSpectator, p)
+                            if okS and spec then
+                                local pc = p.Character
+                                local ph = pc and pc:FindFirstChild("HumanoidRootPart")
+                                local cl = pc and pc:GetAttribute("CamLook")
+                                local txt = p.Name .. ": "
+                                if typeof(cl) == "Vector3" then
+                                    txt = txt .. ("CamLook=(%.2f,%.2f,%.2f) dot=%.3f"):format(cl.X, cl.Y, cl.Z, cl:Dot(lk))
+                                else
+                                    txt = txt .. "CamLook=" .. tostring(cl)
+                                end
+                                if ph then
+                                    txt = txt .. (" pos=(%.0f,%.0f,%.0f) jarak=%.0f"):format(ph.Position.X, ph.Position.Y, ph.Position.Z, (ph.Position - hrp.Position).Magnitude)
+                                else
+                                    txt = txt .. " (ga ada HRP)"
+                                end
+                                out[#out + 1] = "   " .. txt
                             end
                         end
                     end
-                    out[#out + 1] = ("%s%s: %s"):format(p.Name, (okS and spec) and " [spec]" or "", #line > 0 and table.concat(line, ", ") or "-")
                 end
+                task.wait(0.5)
             end
-            -- cari instance bernama spectat/watch/observ (remote, folder, value) di ReplicatedStorage + workspace
-            local hits, scanned = {}, 0
-            for _, root in ipairs({game:GetService("ReplicatedStorage"), workspace}) do
-                for _, d in ipairs(root:GetDescendants()) do
-                    scanned = scanned + 1
-                    if scanned % 2000 == 0 then task.wait() end
-                    if #hits < 25 then
-                        local ln = d.Name:lower()
-                        if ln:find("spectat", 1, true) or ln:find("observ", 1, true) or ln:find("watching", 1, true) then
-                            hits[#hits + 1] = d:GetFullName() .. " (" .. d.ClassName .. ")"
-                        end
-                    end
-                end
-            end
-            out[#out + 1] = "-- log event remote spectate (" .. #SP.log .. "): " .. (#SP.log > 0 and table.concat(SP.log, " | ") or "belum ada event masuk")
-            out[#out + 1] = "-- instance mirip spectator: " .. (#hits > 0 and table.concat(hits, " | ") or "ga ada")
             local txt = table.concat(out, "\n")
             local fn = setclipboard or toclipboard
             if fn then pcall(fn, txt) end
-            notify("Dump spectator", (#out - 1) .. " pemain + scan instance disalin")
+            notify("Sampel spectator", #out .. " baris disalin ke clipboard")
         end)
     end)
-    cSP:Label("Angka naik kalau ada spectator yang kedeteksi lagi ngeliat kamu. Mata bisa digeser. Kalau angka ga pernah naik, pencet Dump pas ada yang nonton terus kirim hasilnya.")
-
-    S.spRestore = function()
-        SP.on = false
-        pcall(function() gui:Destroy() end)
-    end
-end, function(e) warn("[jin] Spectator counter gagal dipasang: " .. tostring(e)) end)
+    cSP:Label("Tes sementara: pencet pas ada spectator nonton lu, terus muter kamera. Kirim hasilnya ke gue.")
+end, function(e) warn("[jin] Tes spectator gagal dipasang: " .. tostring(e)) end)
 
 local cleanup
 local cUI = tSet:Group("Tampilan", 1)
@@ -6591,7 +6358,6 @@ function cleanup()
     pcall(function() if S.keRestore then S.keRestore() end end)
     pcall(function() if S.parryFlush then S.parryFlush() end end)
     pcall(function() if S.xRestore then S.xRestore() end end)
-    pcall(function() if S.spRestore then S.spRestore() end end)
     for plr in pairs(pvis) do destroyPlayerVis(plr) end
     for inst in pairs(ovis) do destroyObj(inst) end
     pcall(function() espFolder:Destroy() end)
