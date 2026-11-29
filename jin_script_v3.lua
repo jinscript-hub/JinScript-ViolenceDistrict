@@ -6319,25 +6319,46 @@ xpcall(function()
         if not v then SP.count, SP.prev = 0, 0 end
     end)
     cSP:Button("Dump atribut spectator (copy)", function()
-        local out = {}
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= lp then
-                local okS, spec = pcall(isSpectator, p)
-                local line = {}
-                for _, inst in ipairs({p, p.Character}) do
-                    if inst then
-                        for k, v in pairs(inst:GetAttributes()) do
-                            if spKey(k) or (okS and spec) then line[#line + 1] = ("%s.%s=%s"):format(inst.ClassName, k, tostring(v)) end
+        task.spawn(function()
+            local out = {}
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= lp then
+                    local okS, spec = pcall(isSpectator, p)
+                    local line = {}
+                    if p.Team then line[#line + 1] = "Team=" .. p.Team.Name end
+                    for _, inst in ipairs({p, p.Character}) do
+                        if inst then
+                            for k, v in pairs(inst:GetAttributes()) do
+                                if spKey(k) or (okS and spec) then line[#line + 1] = ("%s.%s=%s"):format(inst.ClassName, k, tostring(v):sub(1, 60)) end
+                            end
+                            for _, c in ipairs(inst:GetChildren()) do
+                                if c:IsA("ValueBase") then line[#line + 1] = ("%s/%s(%s)=%s"):format(inst.ClassName, c.Name, c.ClassName, tostring(c.Value):sub(1, 60)) end
+                            end
+                        end
+                    end
+                    out[#out + 1] = ("%s%s: %s"):format(p.Name, (okS and spec) and " [spec]" or "", #line > 0 and table.concat(line, ", ") or "-")
+                end
+            end
+            -- cari instance bernama spectat/watch/observ (remote, folder, value) di ReplicatedStorage + workspace
+            local hits, scanned = {}, 0
+            for _, root in ipairs({game:GetService("ReplicatedStorage"), workspace}) do
+                for _, d in ipairs(root:GetDescendants()) do
+                    scanned = scanned + 1
+                    if scanned % 2000 == 0 then task.wait() end
+                    if #hits < 25 then
+                        local ln = d.Name:lower()
+                        if ln:find("spectat", 1, true) or ln:find("observ", 1, true) or ln:find("watching", 1, true) then
+                            hits[#hits + 1] = d:GetFullName() .. " (" .. d.ClassName .. ")"
                         end
                     end
                 end
-                out[#out + 1] = ("%s%s: %s"):format(p.Name, (okS and spec) and " [spec]" or "", #line > 0 and table.concat(line, ", ") or "-")
             end
-        end
-        local txt = table.concat(out, "\n")
-        local fn = setclipboard or toclipboard
-        if fn then pcall(fn, txt) end
-        notify("Dump spectator", #out .. " pemain disalin ke clipboard")
+            out[#out + 1] = "-- instance mirip spectator: " .. (#hits > 0 and table.concat(hits, " | ") or "ga ada")
+            local txt = table.concat(out, "\n")
+            local fn = setclipboard or toclipboard
+            if fn then pcall(fn, txt) end
+            notify("Dump spectator", (#out - 1) .. " pemain + scan instance disalin")
+        end)
     end)
     cSP:Label("Angka naik kalau ada spectator yang kedeteksi lagi ngeliat kamu. Mata bisa digeser. Kalau angka ga pernah naik, pencet Dump pas ada yang nonton terus kirim hasilnya.")
 
