@@ -6166,6 +6166,187 @@ xpcall(function()
     end
 end, function(e) warn("[jin] Veil lock gagal dipasang: " .. tostring(e)) end)
 
+-- ===== Spectator counter: ikon mata + jumlah spectator yang lagi nonton kita =====
+-- FILL: atribut/value yang dipakai game buat nandain "siapa nonton siapa" BELUM diverifikasi. Deteksi ini heuristik:
+-- cari atribut / ObjectValue / StringValue / IntValue di player lain (dan karakternya) yang namanya mengandung
+-- spectat/watch/observ/viewing/follow DAN nilainya nunjuk ke kita (UserId, nama, DisplayName, atau karakter kita).
+-- Kalau angka tetep 0 padahal ada yang nonton, pakai tombol "Dump atribut spectator" lalu kirim hasilnya buat dipasin.
+xpcall(function()
+    local SP = {on = true, count = 0, prev = 0}
+    S.sp = SP
+    local tabM
+    for _, t in ipairs(S.tabList) do
+        if t.name == "Misc" then tabM = t break end
+    end
+    if not tabM then error("tab Misc ga ketemu") end
+
+    local SPKEYS = {"spectat", "watch", "observ", "viewing", "follow"}
+    local function spKey(k)
+        k = tostring(k):lower()
+        for _, w in ipairs(SPKEYS) do
+            if k:find(w, 1, true) then return true end
+        end
+        return false
+    end
+    local function isMe(v)
+        local t = typeof(v)
+        if t == "number" then return v == lp.UserId end
+        if t == "string" then return v == lp.Name or v == lp.DisplayName or v == tostring(lp.UserId) end
+        if t == "Instance" then
+            local ch = lp.Character
+            return v == lp or (ch ~= nil and (v == ch or v:IsDescendantOf(ch)))
+        end
+        return false
+    end
+    local function watchesMe(p)
+        for _, inst in ipairs({p, p.Character}) do
+            if inst then
+                for k, v in pairs(inst:GetAttributes()) do
+                    if spKey(k) and isMe(v) then return true end
+                end
+                for _, c in ipairs(inst:GetChildren()) do
+                    if (c:IsA("ObjectValue") or c:IsA("StringValue") or c:IsA("IntValue") or c:IsA("NumberValue"))
+                        and spKey(c.Name) and isMe(c.Value) then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    -- ---------- overlay: mata kecil + angka (bisa digeser) ----------
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "JinSpec"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 21
+    attach(gui)
+    local box = Instance.new("Frame")
+    box.Size = UDim2.fromOffset(58, 26)
+    box.Position = UDim2.new(0.5, 60, 0, 54)
+    box.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
+    box.BackgroundTransparency = 0.35
+    box.BorderSizePixel = 0
+    box.Active = true
+    box.Parent = gui
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 13)
+    bc.Parent = box
+    local eye = Instance.new("Frame")
+    eye.Size = UDim2.fromOffset(18, 11)
+    eye.Position = UDim2.fromOffset(9, 7)
+    eye.BackgroundTransparency = 1
+    eye.Parent = box
+    local ec = Instance.new("UICorner")
+    ec.CornerRadius = UDim.new(0.5, 0)
+    ec.Parent = eye
+    local es = Instance.new("UIStroke")
+    es.Thickness = 1.5
+    es.Color = Color3.fromRGB(235, 235, 235)
+    es.Parent = eye
+    local pupil = Instance.new("Frame")
+    pupil.Size = UDim2.fromOffset(5, 5)
+    pupil.AnchorPoint = Vector2.new(0.5, 0.5)
+    pupil.Position = UDim2.fromScale(0.5, 0.5)
+    pupil.BackgroundColor3 = Color3.fromRGB(235, 235, 235)
+    pupil.BorderSizePixel = 0
+    pupil.Parent = eye
+    local pc = Instance.new("UICorner")
+    pc.CornerRadius = UDim.new(0.5, 0)
+    pc.Parent = pupil
+    local num = Instance.new("TextLabel")
+    num.Size = UDim2.fromOffset(24, 26)
+    num.Position = UDim2.fromOffset(30, 0)
+    num.BackgroundTransparency = 1
+    num.Font = Enum.Font.GothamBold
+    num.TextSize = 15
+    num.TextColor3 = Color3.fromRGB(235, 235, 235)
+    num.Text = "0"
+    num.Parent = box
+
+    local function paint(n)
+        local c = n > 0 and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(235, 235, 235)
+        es.Color, pupil.BackgroundColor3, num.TextColor3 = c, c, c
+        num.Text = tostring(n)
+    end
+
+    local drag = {input = nil, from = nil, start = nil}
+    track(box.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag.input, drag.from, drag.start = i, i.Position, box.AbsolutePosition
+        end
+    end))
+    track(UIS.InputChanged:Connect(function(i)
+        local d = drag.input
+        if not d then return end
+        local isMouse = d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement
+        if not (isMouse or i == d) then return end
+        local delta = i.Position - drag.from
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+        box.Position = UDim2.fromOffset(math.clamp(drag.start.X + delta.X, 0, math.max(0, vp.X - 58)), math.clamp(drag.start.Y + delta.Y, 0, math.max(0, vp.Y - 26)))
+    end))
+    track(UIS.InputEnded:Connect(function(i)
+        local d = drag.input
+        if d and (i == d or (d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then
+            drag.input = nil
+        end
+    end))
+
+    task.spawn(function()
+        while running do
+            task.wait(0.5)
+            if SP.on then
+                local n, names = 0, {}
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= lp then
+                        local ok, hit = pcall(watchesMe, p)
+                        if ok and hit then n = n + 1 names[#names + 1] = p.DisplayName end
+                    end
+                end
+                SP.count = n
+                paint(n)
+                if n > SP.prev then notify("Spectator", table.concat(names, ", ") .. " nonton lu") end
+                SP.prev = n
+            end
+        end
+    end)
+
+    -- ---------- UI ----------
+    local cSP = tabM:Group("Spectator", 1)
+    cSP:Toggle("SPC_On", "Hitung spectator yang nonton lu", true, function(v)
+        SP.on = v
+        box.Visible = v
+        if not v then SP.count, SP.prev = 0, 0 end
+    end)
+    cSP:Button("Dump atribut spectator (copy)", function()
+        local out = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local okS, spec = pcall(isSpectator, p)
+                local line = {}
+                for _, inst in ipairs({p, p.Character}) do
+                    if inst then
+                        for k, v in pairs(inst:GetAttributes()) do
+                            if spKey(k) or (okS and spec) then line[#line + 1] = ("%s.%s=%s"):format(inst.ClassName, k, tostring(v)) end
+                        end
+                    end
+                end
+                out[#out + 1] = ("%s%s: %s"):format(p.Name, (okS and spec) and " [spec]" or "", #line > 0 and table.concat(line, ", ") or "-")
+            end
+        end
+        local txt = table.concat(out, "\n")
+        local fn = setclipboard or toclipboard
+        if fn then pcall(fn, txt) end
+        notify("Dump spectator", #out .. " pemain disalin ke clipboard")
+    end)
+    cSP:Label("Angka naik kalau ada spectator yang kedeteksi lagi ngeliat kamu. Mata bisa digeser. Kalau angka ga pernah naik, pencet Dump pas ada yang nonton terus kirim hasilnya.")
+
+    S.spRestore = function()
+        SP.on = false
+        pcall(function() gui:Destroy() end)
+    end
+end, function(e) warn("[jin] Spectator counter gagal dipasang: " .. tostring(e)) end)
+
 local cleanup
 local cUI = tSet:Group("Tampilan", 1)
 cUI:Dropdown("UI_Size", "Ukuran", {"Kecil", "Sedang", "Besar", "Jumbo"}, "Sedang", function(v) curSize = v applyLayout() end)
@@ -6305,6 +6486,7 @@ function cleanup()
     pcall(function() if S.keRestore then S.keRestore() end end)
     pcall(function() if S.parryFlush then S.parryFlush() end end)
     pcall(function() if S.xRestore then S.xRestore() end end)
+    pcall(function() if S.spRestore then S.spRestore() end end)
     for plr in pairs(pvis) do destroyPlayerVis(plr) end
     for inst in pairs(ovis) do destroyObj(inst) end
     pcall(function() espFolder:Destroy() end)
