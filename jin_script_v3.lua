@@ -127,7 +127,7 @@ local CATS = {
     {key = "window",    label = "Window",    color = {255, 235, 0},   on = false},
     {key = "hook",      label = "Hook",      color = {255, 105, 180}, on = false},
     {key = "gate",      label = "Exit Gate", color = {255, 255, 255}, on = false},
-    {key = "pumpkin",   label = "Pumpkin",   color = {255, 140, 0},   on = false},
+    {key = "trap",      label = "Trap",      color = {255, 50, 50},   on = true},
 }
 local CAT = {}
 for _, c in ipairs(CATS) do CAT[c.key] = c end
@@ -135,7 +135,7 @@ local S = {
     cat = {}, names = true, dist = true, objOn = false, objDist = false, textSize = 13, outline = true, espMs = 250, textDist = 0, maxDist = 600, chaseDist = 40, hookNear = 10,
     hideSpec = true, palHideDown = true, genHideDone = true, genProgCol = true, genDoneCol = Color3.fromRGB(0, 255, 80), lobby = false,
     chaseCol = {Color3.fromRGB(0, 255, 80), Color3.fromRGB(255, 235, 0), Color3.fromRGB(255, 40, 40)},
-    cone = {on = true, range = 70, angle = 100, color = Color3.fromRGB(255, 60, 60), transp = 0.75, line = true, lineLen = 30, lineColor = Color3.fromRGB(255, 255, 255), body = false, bodyColor = Color3.fromRGB(60, 255, 90)},
+    cone = {on = true, range = 35, angle = 60, color = Color3.fromRGB(255, 60, 60), transp = 0.75, line = true, lineLen = 15, lineColor = Color3.fromRGB(255, 255, 255), body = false, bodyColor = Color3.fromRGB(60, 255, 90)},
     sc = {enabled = true, mode = "Perfect"},
     fov = {on = false, val = 70},
     fb = {on = false, bright = 2},
@@ -220,10 +220,11 @@ local MATCH = {
         local n = i.Name:lower()
         return n == "exitlever" or n == "gate" or n == "exit" or n:find("exitgate", 1, true) ~= nil or n:find("exit gate", 1, true) ~= nil or n:find("escape", 1, true) ~= nil
     end,
-    pumpkin   = function(i)
+    -- trap killer (Butcher dkk). FILL: nama instance asli belum diverifikasi, ini match longgar by nama. Pakai tombol "Cek nama trap" kalau ga muncul.
+    trap      = function(i)
         if not i:IsA("PVInstance") then return false end
         local n = i.Name:lower()
-        return n:find("pumpkin") ~= nil or n:find("labu") ~= nil
+        return (n:find("trap", 1, true) ~= nil or n:find("snare", 1, true) ~= nil) and n:find("trapdoor", 1, true) == nil
     end,
 }
 found = {}
@@ -242,7 +243,7 @@ local function inCharacter(i)
 end
 function classify(i)
     local n = i.Name:lower()
-    if not (n:find("generator") or n:find("window") or n:find("pallet") or n:find("hook") or n:find("pumpkin") or n:find("labu") or n:find("gate") or n:find("exit") or n:find("escape")) then return end
+    if not (n:find("generator") or n:find("window") or n:find("pallet") or n:find("hook") or n:find("trap") or n:find("snare") or n:find("gate") or n:find("exit") or n:find("escape")) then return end
     for cat, f in pairs(MATCH) do
         if f(i) and topmost(cat, i) and not inCharacter(i) then found[cat][i] = true return end
     end
@@ -674,7 +675,7 @@ function update()
     local cand = {}
     for cat, set in pairs(found) do
         local isGen = cat == "generator"
-        local enabled = S.cat[cat].on and (isGen or S.objOn)
+        local enabled = S.cat[cat].on and (isGen or cat == "trap" or S.objOn)
         for inst in pairs(set) do
             if not inst:IsDescendantOf(workspace) then
                 set[inst] = nil
@@ -2236,6 +2237,23 @@ do
             function(v) S.cat[key].on = v end,
             key ~= "chased" and {id = "C_" .. key, default = S.cat[key].color, cb = function(col) S.cat[key].color = col end} or nil)
     end
+    cObj:Button("Cek nama trap (cari 'trap'/'snare')", function()
+        local names, seen, n = {}, {}, 0
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("PVInstance") then
+                local ln = d.Name:lower()
+                if (ln:find("trap", 1, true) or ln:find("snare", 1, true)) and not seen[d.Name] then
+                    seen[d.Name] = true
+                    n = n + 1
+                    if #names < 6 then names[#names + 1] = d.Name .. " (" .. d.ClassName .. ")" end
+                end
+            end
+        end
+        local txt = n == 0 and "ga ada instance bernama trap/snare" or table.concat(names, ", ")
+        notify("Trap: " .. n .. " nama", txt)
+        local fn = setclipboard or toclipboard
+        if fn and n > 0 then pcall(fn, txt) end
+    end)
     local cChase = sP:Group("Chase (dikejar killer)", 1)
     cChase:Slider("ESP_ChaseDist", "Jarak chase (0 = off)", 0, 120, 40, 5, function(v) S.chaseDist = v end, "m")
     local cRange = sW:Group("Jarak", 2)
@@ -2252,13 +2270,13 @@ do
     cPerf:Slider("ESP_HLMax", "Maks highlight objek (turunin kalau lag)", 0, 27, 8, 1, function(v) S.hlMax = v end)
     local cCone = sP:Group("Area liat killer (tanah)", 2)
     cCone:Toggle("Cone_On", "Aktif", true, function(v) S.cone.on = v end)
-    cCone:Slider("Cone_Angle", "Sudut area killer", 40, 180, 100, 5, function(v) S.cone.angle = v end)
+    cCone:Slider("Cone_Angle", "Sudut area killer", 20, 120, 60, 5, function(v) S.cone.angle = v end)
     cCone:Toggle("Cone_Line", "Garis arah kamera", true, function(v) S.cone.line = v end,
         {id = "Cone_LineCol", default = S.cone.lineColor, cb = function(c) S.cone.lineColor = c end})
     cCone:Toggle("Cone_Body", "Garis arah badan", false, function(v) S.cone.body = v end,
         {id = "Cone_BodyCol", default = S.cone.bodyColor, cb = function(c) S.cone.bodyColor = c end})
-    cCone:Slider("Cone_LineLen", "Panjang garis", 10, 100, 30, 5, function(v) S.cone.lineLen = v end, "m")
-    cCone:Slider("Cone_Range", "Jarak area killer", 20, 150, 70, 5, function(v) S.cone.range = v end, "m")
+    cCone:Slider("Cone_LineLen", "Panjang garis", 5, 40, 15, 5, function(v) S.cone.lineLen = v end, "m")
+    cCone:Slider("Cone_Range", "Jarak area killer", 10, 80, 35, 5, function(v) S.cone.range = v end, "m")
 end
 local cSC = tSurv:Group("Auto skill check", 1)
 cSC:Toggle("SC_Enabled", "Enabled (F6)", true, function(v) S.sc.enabled = v end)
