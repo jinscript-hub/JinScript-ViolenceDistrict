@@ -220,11 +220,9 @@ local MATCH = {
         local n = i.Name:lower()
         return n == "exitlever" or n == "gate" or n == "exit" or n:find("exitgate", 1, true) ~= nil or n:find("exit gate", 1, true) ~= nil or n:find("escape", 1, true) ~= nil
     end,
-    -- trap killer (Butcher dkk). FILL: nama instance asli belum diverifikasi, ini match longgar by nama. Pakai tombol "Cek nama trap" kalau ga muncul.
+    -- trap Butcher: Model "BearTrap" (nama dari user 2026-11-29)
     trap      = function(i)
-        if not i:IsA("PVInstance") then return false end
-        local n = i.Name:lower()
-        return (n:find("trap", 1, true) ~= nil or n:find("snare", 1, true) ~= nil) and n:find("trapdoor", 1, true) == nil
+        return i:IsA("Model") and i.Name:lower():find("beartrap", 1, true) ~= nil
     end,
 }
 found = {}
@@ -243,7 +241,7 @@ local function inCharacter(i)
 end
 function classify(i)
     local n = i.Name:lower()
-    if not (n:find("generator") or n:find("window") or n:find("pallet") or n:find("hook") or n:find("trap") or n:find("snare") or n:find("gate") or n:find("exit") or n:find("escape")) then return end
+    if not (n:find("generator") or n:find("window") or n:find("pallet") or n:find("hook") or n:find("beartrap") or n:find("gate") or n:find("exit") or n:find("escape")) then return end
     for cat, f in pairs(MATCH) do
         if f(i) and topmost(cat, i) and not inCharacter(i) then found[cat][i] = true return end
     end
@@ -2237,23 +2235,6 @@ do
             function(v) S.cat[key].on = v end,
             key ~= "chased" and {id = "C_" .. key, default = S.cat[key].color, cb = function(col) S.cat[key].color = col end} or nil)
     end
-    cObj:Button("Cek nama trap (cari 'trap'/'snare')", function()
-        local names, seen, n = {}, {}, 0
-        for _, d in ipairs(workspace:GetDescendants()) do
-            if d:IsA("PVInstance") then
-                local ln = d.Name:lower()
-                if (ln:find("trap", 1, true) or ln:find("snare", 1, true)) and not seen[d.Name] then
-                    seen[d.Name] = true
-                    n = n + 1
-                    if #names < 6 then names[#names + 1] = d.Name .. " (" .. d.ClassName .. ")" end
-                end
-            end
-        end
-        local txt = n == 0 and "ga ada instance bernama trap/snare" or table.concat(names, ", ")
-        notify("Trap: " .. n .. " nama", txt)
-        local fn = setclipboard or toclipboard
-        if fn and n > 0 then pcall(fn, txt) end
-    end)
     local cChase = sP:Group("Chase (dikejar killer)", 1)
     cChase:Slider("ESP_ChaseDist", "Jarak chase (0 = off)", 0, 120, 40, 5, function(v) S.chaseDist = v end, "m")
     local cRange = sW:Group("Jarak", 2)
