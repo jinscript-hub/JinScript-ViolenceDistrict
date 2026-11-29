@@ -6172,7 +6172,7 @@ end, function(e) warn("[jin] Veil lock gagal dipasang: " .. tostring(e)) end)
 -- spectat/watch/observ/viewing/follow DAN nilainya nunjuk ke kita (UserId, nama, DisplayName, atau karakter kita).
 -- Kalau angka tetep 0 padahal ada yang nonton, pakai tombol "Dump atribut spectator" lalu kirim hasilnya buat dipasin.
 xpcall(function()
-    local SP = {on = true, count = 0, prev = 0}
+    local SP = {on = true, count = 0, prev = 0, log = {}, watch = {}}
     S.sp = SP
     local tabM
     for _, t in ipairs(S.tabList) do
@@ -6212,6 +6212,75 @@ xpcall(function()
         end
         return false
     end
+
+    -- ---------- listener remote spectate dari server ----------
+    -- Dump 2026-11-29 nemu ReplicatedStorage.Remotes.Game.SpectateFocus (RemoteEvent) + Remotes.Spectate.* + Game.deletespectatorgui.
+    -- BELUM TAHU apakah server ngirim ini ke client yang lagi ditonton, dan format argumennya. Listener ini ngecatet semua event
+    -- (masuk ke Dump) dan, kalau argumennya nyebut kita + pemain lain, anggap pemain lain itu nonton kita (dipangkas kalau dia bukan spectator lagi).
+    local function playersIn(v, out, depth)
+        local t = typeof(v)
+        if t == "Instance" then
+            if v:IsA("Player") then out[v] = true
+            else
+                local pl = Players:GetPlayerFromCharacter(v) or (v.Parent and Players:GetPlayerFromCharacter(v.Parent))
+                if pl then out[pl] = true end
+            end
+        elseif t == "number" then
+            local pl = Players:GetPlayerByUserId(v)
+            if pl then out[pl] = true end
+        elseif t == "string" then
+            local pl = Players:FindFirstChild(v)
+            if pl and pl:IsA("Player") then out[pl] = true end
+        elseif t == "table" and depth < 2 then
+            for _, x in pairs(v) do playersIn(x, out, depth + 1) end
+        end
+    end
+    local function ser(v, d)
+        local t = typeof(v)
+        if t == "Instance" then return v:GetFullName() end
+        if t == "table" then
+            if d >= 2 then return "{...}" end
+            local o = {}
+            for k, x in pairs(v) do
+                o[#o + 1] = tostring(k) .. "=" .. ser(x, d + 1)
+                if #o >= 8 then break end
+            end
+            return "{" .. table.concat(o, ",") .. "}"
+        end
+        return tostring(v)
+    end
+    local function onSpecEvent(rname, ...)
+        local a = table.pack(...)
+        local parts = {}
+        for i = 1, a.n do parts[i] = ser(a[i], 0):sub(1, 80) end
+        SP.log[#SP.log + 1] = ("%.1f %s(%s)"):format(os.clock(), rname, table.concat(parts, ", "))
+        if #SP.log > 40 then table.remove(SP.log, 1) end
+        local set = {}
+        for i = 1, a.n do playersIn(a[i], set, 0) end
+        if set[lp] then
+            for pl in pairs(set) do
+                if pl ~= lp then SP.watch[pl] = true end
+            end
+        end
+    end
+    task.spawn(function()
+        local rem = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 15)
+        if not rem then return end
+        local function hook(r)
+            if r and r:IsA("RemoteEvent") then
+                track(r.OnClientEvent:Connect(function(...) pcall(onSpecEvent, r.Name, ...) end))
+            end
+        end
+        local g = rem:WaitForChild("Game", 10)
+        if g then
+            hook(g:WaitForChild("SpectateFocus", 10))
+            hook(g:FindFirstChild("deletespectatorgui"))
+        end
+        local sp = rem:FindFirstChild("Spectate")
+        if sp then
+            for _, r in ipairs(sp:GetChildren()) do hook(r) end
+        end
+    end)
 
     -- ---------- overlay: mata kecil + angka (bisa digeser) ----------
     local gui = Instance.new("ScreenGui")
@@ -6296,11 +6365,25 @@ xpcall(function()
         while running do
             task.wait(0.5)
             if SP.on then
-                local n, names = 0, {}
+                local n, names, seen = 0, {}, {}
                 for _, p in ipairs(Players:GetPlayers()) do
                     if p ~= lp then
                         local ok, hit = pcall(watchesMe, p)
-                        if ok and hit then n = n + 1 names[#names + 1] = p.DisplayName end
+                        if ok and hit then seen[p] = true n = n + 1 names[#names + 1] = p.DisplayName end
+                    end
+                end
+                for p in pairs(SP.watch) do
+                    if not p.Parent then
+                        SP.watch[p] = nil
+                    elseif not seen[p] then
+                        local okS, spec = pcall(isSpectator, p)
+                        if okS and spec then
+                            seen[p] = true
+                            n = n + 1
+                            names[#names + 1] = p.DisplayName
+                        else
+                            SP.watch[p] = nil
+                        end
                     end
                 end
                 SP.count = n
@@ -6353,6 +6436,7 @@ xpcall(function()
                     end
                 end
             end
+            out[#out + 1] = "-- log event remote spectate (" .. #SP.log .. "): " .. (#SP.log > 0 and table.concat(SP.log, " | ") or "belum ada event masuk")
             out[#out + 1] = "-- instance mirip spectator: " .. (#hits > 0 and table.concat(hits, " | ") or "ga ada")
             local txt = table.concat(out, "\n")
             local fn = setclipboard or toclipboard
