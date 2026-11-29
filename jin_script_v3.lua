@@ -6166,58 +6166,175 @@ xpcall(function()
     end
 end, function(e) warn("[jin] Veil lock gagal dipasang: " .. tostring(e)) end)
 
--- ===== TES spectator: sampel CamLook + posisi spectator vs kamera kita (hipotesis: kamera spectator ngikutin target) =====
+-- ===== Spectator counter =====
+-- Penanda (dari sampel 2026-11-29): kamera spectator disetel dari arah kamera target, bocor lewat atribut CamLook di karakter spectator.
+-- CamLook spectator = arah kamera kita dengan telat ~0.5-1 dtk. Dihitung nonton kita kalau CamLook-nya cocok (dot >= 0.985)
+-- dengan salah satu arah kamera kita dalam 2.5 dtk terakhir, di >= 60% dari 8 pengecekan terakhir (0.25 dtk/cek).
+-- Cuma diuji dengan 1 spectator. Kalau kita sendiri lagi spectator, hitungan dimatiin (spectator lain bisa nonton target yang sama).
 xpcall(function()
+    local SP = {on = true, count = 0, prev = 0, st = {}, hist = {}}
+    S.sp = SP
     local tabM
     for _, t in ipairs(S.tabList) do
         if t.name == "Misc" then tabM = t break end
     end
     if not tabM then error("tab Misc ga ketemu") end
-    local cSP = tabM:Group("Spectator (tes)", 1)
-    cSP:Button("Sampel spectator 4 dtk (copy)", function()
-        notify("Sampel spectator", "putar kamera lu pelan-pelan 4 detik")
-        task.spawn(function()
-            local out = {}
-            for i = 1, 8 do
-                local cam = workspace.CurrentCamera
-                local ch = lp.Character
-                local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-                local lk = cam and cam.CFrame.LookVector
-                if lk and hrp then
-                    out[#out + 1] = ("#%d me look=(%.2f,%.2f,%.2f) pos=(%.0f,%.0f,%.0f)"):format(i, lk.X, lk.Y, lk.Z, hrp.Position.X, hrp.Position.Y, hrp.Position.Z)
-                    for _, p in ipairs(Players:GetPlayers()) do
-                        if p ~= lp then
-                            local okS, spec = pcall(isSpectator, p)
-                            if okS and spec then
-                                local pc = p.Character
-                                local ph = pc and pc:FindFirstChild("HumanoidRootPart")
-                                local cl = pc and pc:GetAttribute("CamLook")
-                                local txt = p.Name .. ": "
-                                if typeof(cl) == "Vector3" then
-                                    txt = txt .. ("CamLook=(%.2f,%.2f,%.2f) dot=%.3f"):format(cl.X, cl.Y, cl.Z, cl:Dot(lk))
-                                else
-                                    txt = txt .. "CamLook=" .. tostring(cl)
-                                end
-                                if ph then
-                                    txt = txt .. (" pos=(%.0f,%.0f,%.0f) jarak=%.0f"):format(ph.Position.X, ph.Position.Y, ph.Position.Z, (ph.Position - hrp.Position).Magnitude)
-                                else
-                                    txt = txt .. " (ga ada HRP)"
-                                end
-                                out[#out + 1] = "   " .. txt
-                            end
-                        end
+
+    -- ---------- overlay: mata kecil + angka (bisa digeser) ----------
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "JinSpec"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 21
+    attach(gui)
+    local box = Instance.new("Frame")
+    box.Size = UDim2.fromOffset(58, 26)
+    box.Position = UDim2.new(0.5, 60, 0, 54)
+    box.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
+    box.BackgroundTransparency = 0.35
+    box.BorderSizePixel = 0
+    box.Active = true
+    box.Parent = gui
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 13)
+    bc.Parent = box
+    local eye = Instance.new("Frame")
+    eye.Size = UDim2.fromOffset(18, 11)
+    eye.Position = UDim2.fromOffset(9, 7)
+    eye.BackgroundTransparency = 1
+    eye.Parent = box
+    local ec = Instance.new("UICorner")
+    ec.CornerRadius = UDim.new(0.5, 0)
+    ec.Parent = eye
+    local es = Instance.new("UIStroke")
+    es.Thickness = 1.5
+    es.Color = Color3.fromRGB(235, 235, 235)
+    es.Parent = eye
+    local pupil = Instance.new("Frame")
+    pupil.Size = UDim2.fromOffset(5, 5)
+    pupil.AnchorPoint = Vector2.new(0.5, 0.5)
+    pupil.Position = UDim2.fromScale(0.5, 0.5)
+    pupil.BackgroundColor3 = Color3.fromRGB(235, 235, 235)
+    pupil.BorderSizePixel = 0
+    pupil.Parent = eye
+    local pc = Instance.new("UICorner")
+    pc.CornerRadius = UDim.new(0.5, 0)
+    pc.Parent = pupil
+    local num = Instance.new("TextLabel")
+    num.Size = UDim2.fromOffset(24, 26)
+    num.Position = UDim2.fromOffset(30, 0)
+    num.BackgroundTransparency = 1
+    num.Font = Enum.Font.GothamBold
+    num.TextSize = 15
+    num.TextColor3 = Color3.fromRGB(235, 235, 235)
+    num.Text = "0"
+    num.Parent = box
+    local function paint(n)
+        local c = n > 0 and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(235, 235, 235)
+        es.Color, pupil.BackgroundColor3, num.TextColor3 = c, c, c
+        num.Text = tostring(n)
+    end
+
+    local drag = {input = nil, from = nil, start = nil}
+    track(box.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag.input, drag.from, drag.start = i, i.Position, box.AbsolutePosition
+        end
+    end))
+    track(UIS.InputChanged:Connect(function(i)
+        local d = drag.input
+        if not d then return end
+        local isMouse = d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement
+        if not (isMouse or i == d) then return end
+        local delta = i.Position - drag.from
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+        box.Position = UDim2.fromOffset(math.clamp(drag.start.X + delta.X, 0, math.max(0, vp.X - 58)), math.clamp(drag.start.Y + delta.Y, 0, math.max(0, vp.Y - 26)))
+    end))
+    track(UIS.InputEnded:Connect(function(i)
+        local d = drag.input
+        if d and (i == d or (d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then
+            drag.input = nil
+        end
+    end))
+
+    -- ---------- riwayat arah kamera kita (tiap 0.1 dtk, simpan 2.5 dtk) ----------
+    task.spawn(function()
+        while running do
+            local now = os.clock()
+            local cam = workspace.CurrentCamera
+            if cam then SP.hist[#SP.hist + 1] = {t = now, v = cam.CFrame.LookVector} end
+            local mine = lp.Character and lp.Character:GetAttribute("CamLook")
+            if typeof(mine) == "Vector3" and mine.Magnitude > 0.5 then SP.hist[#SP.hist + 1] = {t = now, v = mine.Unit} end
+            while #SP.hist > 0 and now - SP.hist[1].t > 2.5 do table.remove(SP.hist, 1) end
+            task.wait(0.1)
+        end
+    end)
+
+    -- ---------- deteksi ----------
+    local function evaluate()
+        local okMe, meSpec = pcall(isSpectator, lp)
+        if okMe and meSpec then return 0, {} end
+        local n, names, alive = 0, {}, {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local okS, spec = pcall(isSpectator, p)
+                local cl = okS and spec and p.Character and p.Character:GetAttribute("CamLook")
+                if typeof(cl) == "Vector3" and cl.Magnitude > 0.5 then
+                    alive[p] = true
+                    local u = cl.Unit
+                    local best = -1
+                    for _, h in ipairs(SP.hist) do
+                        local d = u:Dot(h.v)
+                        if d > best then best = d end
+                    end
+                    local st = SP.st[p]
+                    if not st then st = {} SP.st[p] = st end
+                    st[#st + 1] = best >= 0.985 and 1 or 0
+                    if #st > 8 then table.remove(st, 1) end
+                    local sum = 0
+                    for _, x in ipairs(st) do sum = sum + x end
+                    if #st >= 4 and sum >= #st * 0.6 then
+                        n = n + 1
+                        names[#names + 1] = p.DisplayName
                     end
                 end
-                task.wait(0.5)
             end
-            local txt = table.concat(out, "\n")
-            local fn = setclipboard or toclipboard
-            if fn then pcall(fn, txt) end
-            notify("Sampel spectator", #out .. " baris disalin ke clipboard")
-        end)
+        end
+        for p in pairs(SP.st) do
+            if not alive[p] then SP.st[p] = nil end
+        end
+        return n, names
+    end
+    task.spawn(function()
+        while running do
+            task.wait(0.25)
+            if SP.on then
+                local ok, n, names = pcall(evaluate)
+                if ok then
+                    SP.count = n
+                    paint(n)
+                    if n > SP.prev then notify("Spectator", table.concat(names, ", ") .. " nonton lu") end
+                    SP.prev = n
+                end
+            end
+        end
     end)
-    cSP:Label("Tes sementara: pencet pas ada spectator nonton lu, terus muter kamera. Kirim hasilnya ke gue.")
-end, function(e) warn("[jin] Tes spectator gagal dipasang: " .. tostring(e)) end)
+
+    -- ---------- UI ----------
+    local cSP = tabM:Group("Spectator", 1)
+    cSP:Toggle("SPC_On", "Hitung spectator yang nonton lu", true, function(v)
+        SP.on = v
+        box.Visible = v
+        if not v then SP.count, SP.prev, SP.st = 0, 0, {} end
+    end)
+    cSP:Label("Ikon mata di layar (bisa digeser). Angka merah = jumlah spectator yang kameranya ngikutin kamera lu.")
+
+    S.spRestore = function()
+        SP.on = false
+        pcall(function() gui:Destroy() end)
+    end
+end, function(e) warn("[jin] Spectator counter gagal dipasang: " .. tostring(e)) end)
 
 local cleanup
 local cUI = tSet:Group("Tampilan", 1)
@@ -6358,6 +6475,7 @@ function cleanup()
     pcall(function() if S.keRestore then S.keRestore() end end)
     pcall(function() if S.parryFlush then S.parryFlush() end end)
     pcall(function() if S.xRestore then S.xRestore() end end)
+    pcall(function() if S.spRestore then S.spRestore() end end)
     for plr in pairs(pvis) do destroyPlayerVis(plr) end
     for inst in pairs(ovis) do destroyObj(inst) end
     pcall(function() espFolder:Destroy() end)
