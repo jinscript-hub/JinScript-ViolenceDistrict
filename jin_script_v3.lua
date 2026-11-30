@@ -2258,6 +2258,66 @@ do
         {id = "Cone_BodyCol", default = S.cone.bodyColor, cb = function(c) S.cone.bodyColor = c end})
     cCone:Slider("Cone_LineLen", "Panjang garis", 5, 40, 15, 5, function(v) S.cone.lineLen = v end, "m")
     cCone:Slider("Cone_Range", "Jarak area killer", 10, 80, 35, 5, function(v) S.cone.range = v end, "m")
+    -- Radar Rat (Jacket mask Rat): cakram tipis di tanah sekitar killer. Merah 40 stud = aura survivor kebuka 4 dtk; kuning 80 stud = killer dapat speed boost 8.6% kalau ga ada survivor di dalamnya.
+    -- Mask Jacket (kata user): Richard, Tony, Brandon, Jake, Ritcher, Graham, Alex. Rat = Richter/Ritcher (belum terverifikasi di atribut Mask, cuma Richard & Tony yang pernah ke-scan), dicocokin ke "rat"/"richter"/"ritcher"; label di bawah nampilin nama mask killer sekarang buat ngecek.
+    local R = {on = false, warn = true, any = false, t = 0, inside = false, mask = "-"}
+    local cRat = sP:Group("Radar Rat (Jacket)", 2)
+    cRat:Toggle("RAT_On", "Radar Rat (cakram 40 / 80 stud)", false, function(v) R.on = v end)
+    cRat:Toggle("RAT_Warn", "Notif kalau kamu masuk 40 stud", true, function(v) R.warn = v end)
+    cRat:Toggle("RAT_Any", "Tampilkan untuk SEMUA mask Jacket (tes nama mask)", false, function(v) R.any = v end)
+    local ratLbl = cRat:Label("Mask killer: -")
+    local ratFolder = Instance.new("Folder")
+    ratFolder.Name = tostring(math.random(1000000, 9999999))
+    S.ratFolder = ratFolder
+    local function ratDisc(r, col, tr)
+        local d = Instance.new("Part")
+        d.Anchored, d.CanCollide, d.CanQuery, d.CanTouch, d.CastShadow = true, false, false, false, false
+        d.Shape = Enum.PartType.Cylinder
+        d.Material = Enum.Material.Neon
+        d.Color, d.Transparency = col, tr
+        d.Size = Vector3.new(0.12, r * 2, r * 2)
+        d.Parent = ratFolder
+        return d
+    end
+    local ratA = ratDisc(40, Color3.fromRGB(255, 50, 50), 0.86)
+    local ratB = ratDisc(80, Color3.fromRGB(255, 220, 0), 0.93)
+    track(RS.Heartbeat:Connect(function()
+        local now = os.clock()
+        if now - R.t < 0.1 then return end
+        R.t = now
+        local best
+        if R.on and not S.lobby then
+            for _, k in ipairs(getKillers()) do
+                local c = k.char
+                local mk = c and c:GetAttribute("MorphedKiller")
+                if type(mk) == "string" and mk:lower():find("mask", 1, true) and k.hrp and k.hrp.Parent then
+                    local m = c:GetAttribute("Mask")
+                    local ml = type(m) == "string" and m:lower() or ""
+                    if ml ~= "" and R.mask ~= m then
+                        R.mask = m
+                        pcall(function() ratLbl.Text = "Mask killer: " .. m end)
+                    end
+                    if R.any or ml:find("rat", 1, true) or ml:find("richter", 1, true) or ml:find("ritcher", 1, true) then best = k break end
+                end
+            end
+        end
+        if not best then
+            R.inside = false
+            if ratFolder.Parent then ratFolder.Parent = nil end
+            return
+        end
+        local pos = best.hrp.Position - Vector3.new(0, 3, 0)
+        local cf = CFrame.new(pos) * CFrame.Angles(0, 0, math.pi / 2)
+        ratA.CFrame, ratB.CFrame = cf, cf
+        if ratFolder.Parent ~= workspace then ratFolder.Parent = workspace end
+        local ch = lp.Character
+        local me = ch and ch:FindFirstChild("HumanoidRootPart")
+        if R.warn and me and best.char ~= ch then
+            local inside = (me.Position - best.hrp.Position).Magnitude <= 40
+            if inside and not R.inside then notify("Rat", "kamu kena aura (dalam 40 stud)") end
+            R.inside = inside
+        end
+    end))
 end
 local cSC = tSurv:Group("Auto skill check", 1)
 cSC:Toggle("SC_Enabled", "Enabled (F6)", true, function(v) S.sc.enabled = v end)
@@ -2304,11 +2364,11 @@ do local function parryInit()
     }) do ATTACK_ANIMS[id] = true end
     local EARLY_ANIMS = {["125430111937587"] = 0.048, ["127417297154354"] = 0.036}
     -- Killer Matchup: delay bawaan (detik) + BonusDist (stud) per killer. Killer ga dikenal -> "killer" (umum).
-    local KDELAY = {killer = 0.04, abysswalker = 0.12, hidden = 0, masked = 0.05, stalker = 0, veil = 0.04, slasher = 0.05, cure = 0.03}
-    local KBONUS = {killer = 1, abysswalker = 3.5, veil = 3.2, hidden = 2.2, cure = 2, stalker = 1.8, masked = 1.5, slasher = 1.2}
-    local KPAT = {{"abysswalker", "abyss"}, {"hidden", "hidden"}, {"masked", "masked"}, {"stalker", "stalker"}, {"veil", "veil"}, {"slasher", "slasher"}, {"cure", "cure"}}
+    local KDELAY = {killer = 0.04, butcher = 0.04, abysswalker = 0.12, hidden = 0, masked = 0.05, stalker = 0, veil = 0.04, slasher = 0.05, cure = 0.03}
+    local KBONUS = {killer = 1, butcher = 1, abysswalker = 3.6, veil = 3.5, hidden = 2.2, cure = 2, stalker = 2.0, masked = 1.5, slasher = 1.2} -- Thanksgiving patch: veil lunge 23->25, abyss severance 38.5->40, stalker grab 27->30 (bonus diskala sebanding)
+    local KPAT = {{"abysswalker", "abyss"}, {"hidden", "hidden"}, {"masked", "masked"}, {"stalker", "stalker"}, {"veil", "veil"}, {"slasher", "slasher"}, {"cure", "cure"}, {"butcher", "butcher"}}
     local kKeyC = setmetatable({}, {__mode = "k"})
-    -- nama killer dibaca dari atribut MorphedKiller / SelectedKiller (char atau player). Terverifikasi scan 2026-11-25 (Veil: char.MorphedKiller + player.SelectedKiller). Killer lain belum dicek; kalau beda, status parry nulis "(killer)".
+    -- nama killer dibaca dari atribut MorphedKiller / SelectedKiller (char atau player). Terverifikasi scan: Veil (2026-11-25); Abysswalker, Masked (Jacket), Butcher, dan "Killer" (= Jeff, punya atribut Frenzy) via char.MorphedKiller (2026-11-30). Slasher/Stalker/Hidden/Cure belum dicek; kalau beda, status parry nulis "(killer)".
     local function killerKey(k)
         local now, c = os.clock(), kKeyC[k.char]
         if c and now - c.t < 0.5 then return c.key end
@@ -2359,9 +2419,19 @@ do local function parryInit()
         attach(bb)
         return bb
     end
+    -- Jacket (masked): panjang lunge beda per mask (atribut char lungespeed x lungeduration; Richard 27x0.6=16.2, Tiger/Tony 27x0.2=5.4). KBONUS.masked dianggap buat 16.2, diskala sebanding, minimal 0.5.
     local function kZone(k)
         local P = S.parry
-        return P.dist + (P.match and (KBONUS[killerKey(k)] or KBONUS.killer) or 0)
+        if not P.match then return P.dist end
+        local key = killerKey(k)
+        local bonus = KBONUS[key] or KBONUS.killer
+        if key == "masked" then
+            local sp, du = k.char:GetAttribute("lungespeed"), k.char:GetAttribute("lungeduration")
+            if type(sp) == "number" and type(du) == "number" and sp > 0 and du > 0 then
+                bonus = math.max(0.5, KBONUS.masked * (sp * du) / 16.2)
+            end
+        end
+        return P.dist + bonus
     end
     local NOT_SWING = {["117070354890871"] = true, ["81198376178242"] = true, ["70719237641923"] = true, ["78196404793645"] = true, ["108286715411226"] = true, ["75857500533792"] = true,
         ["77303734522729"] = true, ["101443662521580"] = true, ["127622545856523"] = true, ["129669521834246"] = true, ["79809716042968"] = true, ["87436543050891"] = true, ["84404617799721"] = true}
@@ -4444,6 +4514,42 @@ cLight:Toggle("FB_On", "Fullbright", false, function(v) S.fb.on = v if v then fb
 cLight:Slider("FB_Bright", "Brightness", 1, 5, 2, 1, function(v) S.fb.bright = v end)
 local cAL = tMisc:Group("Anti lag: efek", 2)
 local cAM = tMisc:Group("Anti lag: map", 2)
+do
+    -- Mode hemat lag: satu tap nyalain semua anti lag (efek + map) dan ngurangin beban ESP/cone. Dimatiin = balik ke setelan sebelumnya. Ga disimpan ke config.
+    local LITE_IDS = {"AL_Particles", "AL_PostFX", "AL_Shadows", "AL_Quality", "AL_Sky", "AL_Tex", "AL_White", "AL_Grass", "AL_Trees", "AL_Lights", "AL_Perf",
+        "ESP_Rate", "ESP_HLMax", "ESP_Outline", "ESP_ObjDist", "ESP_TextDist", "Cone_On"}
+    local LITE_SET = {ESP_Rate = 600, ESP_HLMax = 3, ESP_Outline = false, ESP_ObjDist = false, ESP_TextDist = 100, Cone_On = false}
+    local saved
+    cAL:Toggle("LITE_On", "MODE HEMAT LAG (satu tap)", false, function(v)
+        if v then
+            if saved then return end
+            saved = {}
+            for _, id in ipairs(LITE_IDS) do
+                local r = Reg[id]
+                if r then
+                    local old = r.get()
+                    saved[id] = old
+                    local nv = LITE_SET[id]
+                    if nv == nil then nv = true end
+                    -- slider yang udah lebih ringan dari target dibiarin
+                    if id == "ESP_Rate" and type(old) == "number" and old > nv then nv = old end
+                    if id == "ESP_HLMax" and type(old) == "number" and old < nv then nv = old end
+                    if id == "ESP_TextDist" and type(old) == "number" and old > 0 and old < nv then nv = old end
+                    r.set(nv)
+                end
+            end
+            notify("Mode hemat", "nyala: efek + map diringanin, ESP dikurangin")
+        elseif saved then
+            for id, val in pairs(saved) do
+                local r = Reg[id]
+                if r then r.set(val) end
+            end
+            saved = nil
+            notify("Mode hemat", "mati, setelan balik ke sebelumnya")
+        end
+    end)
+    Reg["LITE_On"] = nil
+end
 cAL:Toggle("AL_Particles", "Matiin partikel / api", false,
     function(v) S.al.particles = v if v then particlesScan() else particlesRestore() end end)
 cAL:Toggle("AL_PostFX", "Matiin bloom / blur / DOF", false,
@@ -6358,6 +6464,59 @@ cMenu:Button("Reset config", function()
 end)
 cMenu:Button("Unload Jìn Script", function() cleanup() end)
 cMenu:Label("RightShift = buka/tutup menu.\nDi HP: tap logo (bisa digeser).\nSetting kesimpen otomatis di workspace/jin_hub.")
+do
+    -- Profil setelan: 3 slot, nyimpen semua setelan (Reg) ke jin_profiles.json. Ukuran/rasio/tema menu ga ikut biar ganti profil ga ngubah tampilan.
+    local PF_FILE = "jin_profiles.json"
+    local SKIP = {UI_AccentOn = true, UI_Accent = true, UI_Ratio = true, UI_Size = true, UI_Theme = true, PF_Slot = true, LITE_On = true, AR_Tpl = true}
+    local profiles, slot = {}, "Profil 1"
+    local pp = findFile(PF_FILE)
+    if pp and readfile then
+        local okP, d = pcall(function() return HttpService:JSONDecode(readfile(pp)) end)
+        if okP and type(d) == "table" then profiles = d end
+    end
+    local function persist()
+        if writefile then pcall(writefile, BASE .. PF_FILE, HttpService:JSONEncode(profiles)) end
+    end
+    local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+    local cPf = tSet:Group("Profil setelan", 2)
+    local lbl
+    local function status()
+        local pr = profiles[slot]
+        lbl.Text = pr and (slot .. ": terisi (" .. count(pr) .. " setelan)") or (slot .. ": kosong")
+    end
+    cPf:Dropdown("PF_Slot", "Slot", {"Profil 1", "Profil 2", "Profil 3"}, "Profil 1", function(v) slot = v if lbl then status() end end)
+    Reg["PF_Slot"] = nil
+    cPf:Button("Simpan setelan sekarang ke slot", function()
+        local data = {}
+        for id, r in pairs(Reg) do
+            if not SKIP[id] then
+                local okG, v = pcall(r.get)
+                if okG and v ~= nil then data[id] = v end
+            end
+        end
+        profiles[slot] = data
+        persist()
+        status()
+        notify("Profil", slot .. " disimpan")
+    end)
+    cPf:Button("Muat slot", function()
+        local data = profiles[slot]
+        if not data then notify("Profil", slot .. " masih kosong") return end
+        for id, v in pairs(data) do
+            local r = Reg[id]
+            if r and not SKIP[id] then pcall(r.set, v) end
+        end
+        notify("Profil", slot .. " dimuat")
+    end)
+    cPf:Button("Kosongin slot", function()
+        profiles[slot] = nil
+        persist()
+        status()
+        notify("Profil", slot .. " dikosongin")
+    end)
+    lbl = cPf:Label("")
+    status()
+end
 selectTab(tHome)
 task.spawn(function()
     local d = workspace:GetDescendants()
@@ -6480,6 +6639,7 @@ function cleanup()
     for inst in pairs(ovis) do destroyObj(inst) end
     pcall(function() espFolder:Destroy() end)
     pcall(function() coneFolder:Destroy() end)
+    pcall(function() if S.ratFolder then S.ratFolder:Destroy() end end)
     pcall(function() if S.parryCircle then S.parryCircle:Destroy() end end)
     S.fb.on, S.al.shadows = false, false
     pcall(fbRestore) pcall(shadowsRestore) pcall(particlesRestore) pcall(postRestore)
