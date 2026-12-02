@@ -2419,9 +2419,79 @@ do local function parryInit()
         attach(bb)
         return bb
     end
+    -- Sistem Lunge: jangkauan serangan = panjang lunge (atribut char lungespeed x lungeduration, stud) + jangkauan tangan.
+    -- Jalur lunge dipotong raycast badan kalau kehalang objek solid (pallet / window / tembok), jadi killer di balik penghalang
+    -- ga dianggap nyampe cuma gara-gara radius flat. Killer tanpa atribut lunge pakai zona lama (dist + bonus) sebagai panjang lunge.
+    local LUNGE_BODY, LUNGE_NEAR = 1.2, 3
+    local function lungeLen(k)
+        local sp, du = k.char:GetAttribute("lungespeed"), k.char:GetAttribute("lungeduration")
+        if type(sp) == "number" and type(du) == "number" and sp > 0 and du > 0 then return sp * du end
+        return nil
+    end
+    -- raycast yang nembus part dekoratif (CanCollide false / transparan >= 0.4) dan nyari part solid beneran di belakangnya
+    local function solidRay(from, vec)
+        local ex = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character then ex[#ex + 1] = p.Character end
+        end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = ex
+        for _ = 1, 6 do
+            local r = workspace:Raycast(from, vec, rp)
+            if not r then return nil end
+            local inst = r.Instance
+            local okT, tr = pcall(function() return inst.Transparency end)
+            if inst.CanCollide and not (okT and tr and tr >= 0.4) then return r end
+            ex[#ex + 1] = inst
+            rp.FilterDescendantsInstances = ex
+        end
+        return nil
+    end
+    -- garis killer -> kita ketutup solid di salah satu dari 3 ketinggian (sama kayak cek LOS di jalur ayunan)
+    local function losAny(k, h)
+        for _, hOff in ipairs({1, 2, 3}) do
+            local kp = k.hrp.Position + Vector3.new(0, hOff, 0)
+            local tp = h.Position + Vector3.new(0, hOff, 0)
+            if solidRay(kp, tp - kp) then return true end
+        end
+        return false
+    end
+    -- nil = lunge killer bisa nyampe ke kita; string = alasan skip
+    local function lungeVerdict(k, hrp)
+        local P = S.parry
+        if not P.lunge then return nil end
+        local kp, tp = k.hrp.Position, hrp.Position
+        local dv = Vector3.new(tp.X - kp.X, 0, tp.Z - kp.Z)
+        local dh = dv.Magnitude
+        local hand = P.lungeHand or 2
+        if dh <= hand + LUNGE_NEAR then return nil end -- udah dempet: jalur penghalang ga dipakai buat veto
+        local L = lungeLen(k) or math.max(2, P.dist + (KBONUS[killerKey(k)] or KBONUS.killer) - hand)
+        if dh > L + hand then
+            return ("lunge killer %.1fm + tangan %.1fm < jarak %.1fm"):format(L, hand, dh)
+        end
+        local dir = dv.Unit
+        local len = math.min(L, dh)
+        local stop, blk = L, nil
+        for _, off in ipairs({-1.5, 0, 1.5}) do
+            local r = solidRay(kp + Vector3.new(0, off, 0), dir * len)
+            if r then
+                local s = math.max(0, r.Distance - LUNGE_BODY)
+                if s < stop then stop, blk = s, r.Instance end
+            end
+        end
+        if blk and dh > stop + hand then
+            return ("lunge kehalang %s di %.1fm (jangkauan %.1fm < jarak %.1fm)"):format(blk.Name, stop, stop + hand, dh)
+        end
+        return nil
+    end
     -- Jacket (masked): panjang lunge beda per mask (atribut char lungespeed x lungeduration; Richard 27x0.6=16.2, Tiger/Tony 27x0.2=5.4). KBONUS.masked dianggap buat 16.2, diskala sebanding, minimal 0.5.
     local function kZone(k)
         local P = S.parry
+        if P.lunge then
+            local L = lungeLen(k)
+            if L then return L + (P.lungeHand or 2) end
+        end
         if not P.match then return P.dist end
         local key = killerKey(k)
         local bonus = KBONUS[key] or KBONUS.killer
@@ -2452,6 +2522,9 @@ do local function parryInit()
     cPar:Slider("PAR_DelayOff", "Tambah / kurang delay", -0.15, 0.2, 0, 0.01, function(v) S.parry.delayOff = v end, "dtk")
     cPar:Toggle("PAR_Bait", "Anti rege bait", true, function(v) S.parry.baitCheck = v end)
     cPar:Toggle("PAR_LOS", "Skip kalau ketutup pallet/window/tembok", true, function(v) S.parry.losGate = v end)
+    S.parry.lunge, S.parry.lungeHand = true, 2
+    cPar:Toggle("PAR_Lunge", "Sistem Lunge killer", true, function(v) S.parry.lunge = v end)
+    cPar:Slider("PAR_LungeHand", "Jangkauan tangan killer (di luar lunge)", 0, 6, 2, 0.5, function(v) S.parry.lungeHand = v end, "m")
     S.parry.zoneMax, S.parry.swingDot = 22, 0
     S.parry.baitCheck, S.parry.baitDot = true, 0.3
     S.parry.close, S.parry.closeR, S.parry.lateSkip = false, 4.0, false
@@ -3170,7 +3243,10 @@ do local function parryInit()
                 local hitInE = ((P.earlyKs and P.earlyKs[id]) or EARLY_ANIMS[id]) * d
                 local missE = P.rayGate and rayMiss(k, hrp.Position) or 0
                 local zoneE = kZone(k)
+                local lwE = (d <= zoneE) and lungeVerdict(k, hrp) or nil
                 if d > zoneE then whyE = ("ancang-ancang tapi killer %.0fm (> zona %.0fm)"):format(d, zoneE)
+                elseif lwE then whyE = "ancang-ancang tapi " .. lwE
+                elseif P.losGate and losAny(k, hrp) then whyE = "ancang-ancang tapi ketutup pallet/window/tembok"
                 elseif P.rayGate and missE > P.rayTol * 1.5 and d > P.rayMinD then whyE = ("ancang-ancang tapi garis bidik meleset %.1fm (toleransi %.1f x1.5)"):format(missE, P.rayTol)
                 elseif not (chasingUs or d <= 10) then whyE = ("ancang-ancang tapi killer ga ngejar kita (%.0fm)"):format(d)
                 elseif killerStunned(k) then whyE = "ancang-ancang tapi killer lagi stun"
@@ -3202,6 +3278,7 @@ do local function parryInit()
                     if os.clock() - (P3.firedT or 0) < 1 then why3 = "udah ditembak lewat jalur lain"
                     elseif (P3.lastHitT or 0) > nowE then why3 = "udah ada hit sebelum waktunya"
                     elseif d3 > 18 or d3 > d0 + 4 then why3 = ("killer ngejauh (%.1fm -> %.1fm), kemungkinan pancingan"):format(d0, d3)
+                    elseif P3.losGate and losAny(k, h3) then why3 = "ketutup pallet/window/tembok (dicek ulang pas mau nembak)"
                     elseif P3.baitCheck and (tFire - nowE) >= 0.03 then
                         local dot3 = aimDot(aimOf(k), k.hrp.Position, h3.Position)
                         plog("EARLY cek arah", ("dot %.2f (min %.2f) | tunggu %.2fs"):format(dot3, P3.baitDot, tFire - nowE))
@@ -3229,11 +3306,15 @@ do local function parryInit()
             elseif killerStunned(k) then why = "killer lagi stun (ga bisa nyerang)"
             elseif d > reach then why = ("killer %.0fm, di luar jarak (reach %.0fm)"):format(d, reach) P.lastSkip = {id = id, t = os.clock(), d = d}
             else
-                local ok, w = targetsUs(k, hrp)
-                if not ok then why = w
+                local lwhy = lungeVerdict(k, hrp)
+                if lwhy then why = lwhy
                 else
-                    local near = (not known) and nearInteract(k, toUs)
-                    if near then why = "killer lagi ngerjain " .. near end
+                    local ok, w = targetsUs(k, hrp)
+                    if not ok then why = w
+                    else
+                        local near = (not known) and nearInteract(k, toUs)
+                        if near then why = "killer lagi ngerjain " .. near end
+                    end
                 end
             end
             if why then
@@ -3515,7 +3596,12 @@ do local function parryInit()
                 end
             end
         end
-        render(nd < math.huge and ("Status: siap | killer terdekat %.0fm%s"):format(nd, (P.match and nkk) and (" (" .. killerKey(nkk) .. ")") or "") or "Status: siap | ga ada killer")
+        local lgS = ""
+        if P.lunge and nkk then
+            local lgL = lungeLen(nkk)
+            lgS = lgL and (" | lunge %.1fm"):format(lgL) or " | lunge ? (pakai zona lama)"
+        end
+        render(nd < math.huge and ("Status: siap | killer terdekat %.0fm%s%s"):format(nd, (P.match and nkk) and (" (" .. killerKey(nkk) .. ")") or "", lgS) or "Status: siap | ga ada killer")
     end
     task.spawn(function()
         while running do
