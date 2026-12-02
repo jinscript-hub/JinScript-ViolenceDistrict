@@ -2592,6 +2592,7 @@ do local function parryInit()
     S.parry.lunge, S.parry.lungeHand = true, 2
     cPar:Toggle("PAR_Lunge", "Sistem Lunge killer", true, function(v) S.parry.lunge = v end)
     cPar:Slider("PAR_LungeHand", "Jangkauan tangan killer (di luar lunge)", 0, 6, 2, 0.5, function(v) S.parry.lungeHand = v end, "m")
+    cPar:Toggle("PAR_Log", "Catat log parry (jin_hub/jin_parry_log.txt)", false, function(v) PARRY_LOG = v end)
     S.parry.zoneMax, S.parry.swingDot = 22, 0
     S.parry.baitCheck, S.parry.baitDot = true, 0.3
     S.parry.close, S.parry.closeR, S.parry.lateSkip = false, 4.0, false
