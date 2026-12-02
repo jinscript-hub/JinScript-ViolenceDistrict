@@ -2457,7 +2457,65 @@ do local function parryInit()
         end
         return false
     end
-    -- nil = lunge killer bisa nyampe ke kita; string = alasan skip
+    -- tabrakan segmen (bidang XZ) vs kotak objek; balik t masuk (0..1) atau nil. Titik awal di dalam kotak = nil (killer lagi di atas objeknya).
+    local function segBox(a, b, cf, size)
+        local la, lb = cf:PointToObjectSpace(a), cf:PointToObjectSpace(b)
+        local t0, t1 = 0, 1
+        for _, s in ipairs({{la.X, lb.X - la.X, size.X / 2}, {la.Z, lb.Z - la.Z, size.Z / 2}}) do
+            local p, d, h = s[1], s[2], s[3]
+            if math.abs(d) < 1e-6 then
+                if math.abs(p) > h then return nil end
+            else
+                local ta, tb = (-h - p) / d, (h - p) / d
+                if ta > tb then ta, tb = tb, ta end
+                t0, t1 = math.max(t0, ta), math.min(t1, tb)
+                if t0 > t1 then return nil end
+            end
+        end
+        if t0 <= 0 then return nil end
+        return t0
+    end
+    -- pallet yang udah jatuh + window yang ada di jalur killer -> kita. Dibaca dari registry ESP (found) + palletDown,
+    -- jadi ga bergantung CanCollide / Transparency part-nya. Balik jarak masuk (stud) + nama objek.
+    local function mapBlock(a, b)
+        local ab = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+        local abl = ab.Magnitude
+        if abl < 0.5 or type(found) ~= "table" then return nil end
+        local bestD, bestN
+        for _, cat in ipairs({"pallet", "window"}) do
+            local reg = found[cat]
+            if reg then
+                for o in pairs(reg) do
+                    if o.Parent then
+                        local okP, piv = pcall(function() return o:GetPivot().Position end)
+                        if okP then
+                            local t = math.clamp(((piv.X - a.X) * ab.X + (piv.Z - a.Z) * ab.Z) / (abl * abl), 0, 1)
+                            local ox, oz = piv.X - (a.X + ab.X * t), piv.Z - (a.Z + ab.Z * t)
+                            if ox * ox + oz * oz <= 225 then
+                                local active = true
+                                if cat == "pallet" then
+                                    local okD, dv = pcall(S.palletDown, o)
+                                    active = okD and dv == true
+                                end
+                                if active then
+                                    local okB, cf, size = pcall(function()
+                                        if o:IsA("Model") then return o:GetBoundingBox() end
+                                        return o.CFrame, o.Size
+                                    end)
+                                    if okB and cf and size and cf.Position.Y - size.Y / 2 < a.Y + 2 and cf.Position.Y + size.Y / 2 > a.Y - 4 then
+                                        local te = segBox(a, b, cf, size)
+                                        if te and (not bestD or te * abl < bestD) then bestD, bestN = te * abl, cat end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return bestD, bestN
+    end
+    -- nil = lunge killer bisa nyampe ke kita; string = alasan skip. Return ke-2 = info buat log.
     local function lungeVerdict(k, hrp)
         local P = S.parry
         if not P.lunge then return nil end
@@ -2465,10 +2523,12 @@ do local function parryInit()
         local dv = Vector3.new(tp.X - kp.X, 0, tp.Z - kp.Z)
         local dh = dv.Magnitude
         local hand = P.lungeHand or 2
-        if dh <= hand + LUNGE_NEAR then return nil end -- udah dempet: jalur penghalang ga dipakai buat veto
-        local L = lungeLen(k) or math.max(2, P.dist + (KBONUS[killerKey(k)] or KBONUS.killer) - hand)
+        if dh <= hand + LUNGE_NEAR then return nil, ("dempet %.1fm"):format(dh) end -- udah dempet: jalur penghalang ga dipakai buat veto
+        local Lr = lungeLen(k)
+        local L = Lr or math.max(2, P.dist + (KBONUS[killerKey(k)] or KBONUS.killer) - hand)
+        local info = ("jarak %.1f | lunge %.1f%s | tangan %.1f"):format(dh, L, Lr and "" or " (zona lama)", hand)
         if dh > L + hand then
-            return ("lunge killer %.1fm + tangan %.1fm < jarak %.1fm"):format(L, hand, dh)
+            return ("lunge killer %.1fm + tangan %.1fm < jarak %.1fm"):format(L, hand, dh), info
         end
         local dir = dv.Unit
         local len = math.min(L, dh)
@@ -2477,13 +2537,20 @@ do local function parryInit()
             local r = solidRay(kp + Vector3.new(0, off, 0), dir * len)
             if r then
                 local s = math.max(0, r.Distance - LUNGE_BODY)
-                if s < stop then stop, blk = s, r.Instance end
+                if s < stop then stop, blk = s, r.Instance.Name end
             end
         end
-        if blk and dh > stop + hand then
-            return ("lunge kehalang %s di %.1fm (jangkauan %.1fm < jarak %.1fm)"):format(blk.Name, stop, stop + hand, dh)
+        local od, on = mapBlock(kp, tp)
+        if od then
+            local s = math.max(0, od - LUNGE_BODY)
+            info = info .. (" | %s di %.1fm"):format(on, od)
+            if s < stop then stop, blk = s, on end
         end
-        return nil
+        info = info .. (" | stop %.1f"):format(stop)
+        if blk and dh > stop + hand then
+            return ("lunge kehalang %s di %.1fm (jangkauan %.1fm < jarak %.1fm)"):format(blk, stop, stop + hand, dh), info
+        end
+        return nil, info
     end
     -- Jacket (masked): panjang lunge beda per mask (atribut char lungespeed x lungeduration; Richard 27x0.6=16.2, Tiger/Tony 27x0.2=5.4). KBONUS.masked dianggap buat 16.2, diskala sebanding, minimal 0.5.
     local function kZone(k)
@@ -2977,6 +3044,18 @@ do local function parryInit()
     local function tryFire(reason, k, id)
         local P = S.parry
         if P.busy then return end
+        if P.lunge and k and k.hrp and k.hrp.Parent then
+            local c0 = lp.Character
+            local h0 = c0 and c0:FindFirstChild("HumanoidRootPart")
+            local lw, li = nil, nil
+            if h0 then lw, li = lungeVerdict(k, h0) end
+            if li then plog("LUNGE", reason, "id", id, "|", li, "->", lw and ("SKIP: " .. lw) or "ok") end
+            if lw then
+                P.why, P.whyT = lw, os.clock()
+                P.whyK, P.whyKT = lw, P.whyT
+                return
+            end
+        end
         local ch, hum = ready()
         if not ch then
             local now = os.clock()
@@ -3306,7 +3385,8 @@ do local function parryInit()
             elseif killerStunned(k) then why = "killer lagi stun (ga bisa nyerang)"
             elseif d > reach then why = ("killer %.0fm, di luar jarak (reach %.0fm)"):format(d, reach) P.lastSkip = {id = id, t = os.clock(), d = d}
             else
-                local lwhy = lungeVerdict(k, hrp)
+                local lwhy, linfo = lungeVerdict(k, hrp)
+                if linfo then plog("LUNGE ayunan", id, "|", linfo, "->", lwhy and ("SKIP: " .. lwhy) or "ok") end
                 if lwhy then why = lwhy
                 else
                     local ok, w = targetsUs(k, hrp)
