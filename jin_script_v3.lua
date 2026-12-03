@@ -919,9 +919,8 @@ local function press()
 end
 local function pickKind()
     local m = S.sc.mode
-    if m ~= "Random" then return m end
-    local r = math.random()
-    return r < 0.15 and "Instant" or (r < 0.70 and "Perfect" or "Great")
+    if m ~= "Random" then return m == "Instant" and "Perfect" or m end -- jarum ga pernah lompat; Instant = generator muter, skill check tetap Perfect
+    return math.random() < 0.70 and "Perfect" or "Great"
 end
 local function arm()
     if scBusy or not S.sc.enabled or not Check then return end
@@ -2373,14 +2372,15 @@ cSC:Dropdown("SC_Mode", "Mode", {"Instant", "Perfect", "Great", "Random"}, "Perf
 -- ===== Instant generator (mode "Instant" di Auto skill check) =====
 -- Dasar: recon generator 2026-12-03. Server ngitung progres ~0.9%/dtk per survivor yang lagi repair (PlayersRepairingCount);
 -- client cuma ngirim RepairEvent(titik, true/false, nil, guid, karakter). Mode Instant ngirim RepairEvent yang sama buat titik lain
--- di generator itu (guid beda), seolah 4 sisi dikerjain bareng. EKSPERIMEN: belum dites, server bisa nolak atau deteksi.
--- Skill check milik sesi palsu dibales "success" otomatis; kalau server ngirim RepairAnim buat sesi palsu, posisi lo dibalikin.
+-- di sisi lain generator. Karakter lo pindah (CFrame) ke tiap sisi dulu supaya server lihat lo ada di titik itu, kirim RepairEvent
+-- (guid baru), lalu balik ke titik awal. EKSPERIMEN: belum dites, server bisa nolak atau deteksi.
+-- Skill check milik sesi tambahan dibales "success" otomatis; skill check lo sendiri tetap Perfect (jarum jalan normal).
 -- Log diagnosa: workspace/jin_hub/instant_gen_log.txt
 do
     local RepSg = game:GetService("ReplicatedStorage")
     local HttpS = game:GetService("HttpService")
     local REPAIR_ANIM = "101968088258360"
-    local IG = {n = 3, sess = nil, gens = {}, genT = 0, fake = {}, fixUntil = 0, goodCF = nil}
+    local IG = {n = 3, dwell = 0.25, cool = 0, sess = nil, gens = {}, genT = 0, fake = {}}
     S.ig = IG
     local LOGF = "jin_hub/instant_gen_log.txt"
     local function igLog(...)
@@ -2431,6 +2431,7 @@ do
         local sess = IG.sess
         if not sess then return end
         IG.sess = nil
+        IG.cool = os.clock() + 1.5
         local ev, ch = genRemote("RepairEvent"), lp.Character
         if ev and ch then
             for _, f in ipairs(sess.fakes) do
@@ -2443,21 +2444,33 @@ do
     S.igStop = function() igStop("unload") end
     local function igStart(gen, ownPt)
         local ev, ch = genRemote("RepairEvent"), lp.Character
-        if not (ev and ch) then return end
-        local fakes = {}
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not (ev and hrp) then return end
+        local origin = hrp.CFrame
+        local center = gen:GetPivot().Position
+        local sess = {gen = gen, own = ownPt, fakes = {}, t = os.clock(), tick = 0, ticks = 0}
+        IG.sess = sess
+        igLog("START", gen:GetFullName(), "own=" .. ownPt.Name, "n=" .. IG.n, "dwell=" .. IG.dwell, "progress=" .. tostring(gen:GetAttribute("RepairProgress")), "count=" .. tostring(gen:GetAttribute("PlayersRepairingCount")))
+        local done = 0
         for _, pt in ipairs(genPoints(gen)) do
-            if pt ~= ownPt and #fakes < IG.n then
+            if pt ~= ownPt and done < IG.n then
+                if not (running and IG.sess == sess and hrp.Parent) then break end
+                done = done + 1
                 local guid = HttpS:GenerateGUID(false):lower()
-                fakes[#fakes + 1] = {pt = pt, guid = guid}
                 IG.fake[guid] = true
+                sess.fakes[#sess.fakes + 1] = {pt = pt, guid = guid}
+                local pos = pt.Position + Vector3.new(0, 1.5, 0)
+                local face = Vector3.new(center.X, pos.Y, center.Z)
+                hrp.CFrame = CFrame.new(pos, face)
+                task.wait(IG.dwell) -- biar posisi baru sempat kereplikasi ke server
+                pcall(function() ev:FireServer(pt, true, nil, guid, ch) end)
+                igLog("SIDE", pt.Name, "guid=" .. guid:sub(1, 8), "count=" .. tostring(gen:GetAttribute("PlayersRepairingCount")))
+                task.wait(IG.dwell)
             end
         end
-        IG.sess = {gen = gen, own = ownPt, fakes = fakes, t = os.clock(), tick = 0, ticks = 0}
-        igLog("START", gen:GetFullName(), "own=" .. ownPt.Name, "fake=" .. #fakes, "progress=" .. tostring(gen:GetAttribute("RepairProgress")), "count=" .. tostring(gen:GetAttribute("PlayersRepairingCount")))
-        for _, f in ipairs(fakes) do
-            pcall(function() ev:FireServer(f.pt, true, nil, f.guid, ch) end)
-            task.wait(0.05)
-        end
+        if hrp.Parent then hrp.CFrame = origin end
+        sess.t = os.clock()
+        igLog("BALIK", "progress=" .. tostring(gen:GetAttribute("RepairProgress")), "count=" .. tostring(gen:GetAttribute("PlayersRepairingCount")))
     end
 
     task.spawn(function()
@@ -2471,13 +2484,13 @@ do
                 local rep = repairingNow(ch)
                 local sess = IG.sess
                 if sess then
-                    if not rep or not sess.gen.Parent then
+                    if not sess.gen.Parent or (not rep and os.clock() - sess.t > 3) then
                         igStop(rep and "gen hilang" or "berhenti repair")
                     elseif os.clock() - sess.tick >= 2 and sess.ticks < 120 then
                         sess.tick, sess.ticks = os.clock(), sess.ticks + 1
                         igLog("TICK", "progress=" .. tostring(sess.gen:GetAttribute("RepairProgress")), "count=" .. tostring(sess.gen:GetAttribute("PlayersRepairingCount")), "paused=" .. tostring(sess.gen:GetAttribute("ProgressPaused")))
                     end
-                elseif rep then
+                elseif rep and os.clock() >= IG.cool then
                     local best, bpt, bd = nil, nil, 15
                     for _, g in ipairs(scanGens()) do
                         for _, pt in ipairs(genPoints(g)) do
@@ -2491,7 +2504,7 @@ do
         end
     end)
 
-    -- balas skill check sesi palsu + balikin posisi kalau game narik karakter ke titik palsu
+    -- balas skill check sesi tambahan
     task.spawn(function()
         local ev
         for _ = 1, 40 do
@@ -2508,15 +2521,6 @@ do
                 if res then pcall(function() res:FireServer("success", 1, gen, pt, token, char) end) end
             end)
         end))
-        local anim = genRemote("RepairAnim")
-        if anim then
-            track(anim.OnClientEvent:Connect(function(_, _, _, _, _, _, guid, char)
-                if IG.fake[guid] and char == lp.Character then
-                    IG.fixUntil = os.clock() + 0.6
-                    igLog("FAKE-ANIM", "posisi dibalikin")
-                end
-            end))
-        end
         for _, n in ipairs({"SkillCheckFailEvent", "BreakGenEvent"}) do
             local r = genRemote(n)
             if r then
@@ -2526,20 +2530,9 @@ do
             end
         end
     end)
-    track(RS.Heartbeat:Connect(function()
-        if not IG.sess then return end
-        local ch = lp.Character
-        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-        if not hrp then return end
-        if os.clock() > IG.fixUntil then
-            IG.goodCF = hrp.CFrame
-        elseif IG.goodCF then
-            hrp.CFrame = IG.goodCF
-        end
-    end))
-
-    cSC:Slider("SC_FakeN", "Titik tambahan", 1, 3, 3, 1, function(v) IG.n = v end)
-    cSC:Label("Instant: seolah 4 sisi generator dikerjain bareng. Eksperimen, bisa kedeteksi.")
+    cSC:Slider("SC_FakeN", "Sisi tambahan", 1, 3, 3, 1, function(v) IG.n = v end)
+    cSC:Slider("SC_Dwell", "Jeda antar sisi", 0.1, 0.6, 0.25, 0.05, function(v) IG.dwell = v end, "dtk")
+    cSC:Label("Instant: karakter muter ke tiap sisi generator. Eksperimen, bisa kedeteksi.")
 end
 do local function parryInit()
     S.parry = {on = false, aggr = false, dist = 14, last = 0, busy = false, method = 2, hitOnly = false, circle = false, color = Color3.fromRGB(170, 0, 255), detect = false, learn = true, pre = false, hitDot = 0.55, block = 0, cdLo = 0, nl = 0, face = false, human = true, earlyK = 0.043}
