@@ -206,6 +206,54 @@ function isSpectator(plr)
     if c then c.r, c.t, c.ch = r, now, ch else specC[plr] = {r = r, t = now, ch = ch} end
     return r
 end
+-- ===== Konteks: role, killer, dan item yang lagi dipakai =====
+-- Fitur khusus satu killer/item tidur sendiri kalau ga cocok (hemat CPU). Yang ga ketahuan (kosong) dianggap cocok.
+local CTX = {on = true, role = "", killer = "", item = ""}
+S.ctx = CTX
+local function ctxRefresh()
+    local ch = lp.Character
+    CTX.role = roleOf(lp) or ""
+    local k = ""
+    if CTX.role == "killer" then
+        for _, a in ipairs({"MorphedKiller", "SelectedKiller"}) do
+            local v = (ch and ch:GetAttribute(a)) or lp:GetAttribute(a)
+            if type(v) == "string" and v ~= "" then k = v:lower() break end
+        end
+    end
+    CTX.killer = k
+    local it = lp:GetAttribute("EquippedItem")
+    it = type(it) == "string" and it:lower() or ""
+    if it == "" then
+        local bp = lp:FindFirstChildOfClass("Backpack")
+        for _, root in ipairs({ch, bp}) do
+            if root then
+                for _, t in ipairs(root:GetChildren()) do
+                    if t:IsA("Tool") then it = t.Name:lower() break end
+                end
+            end
+            if it ~= "" then break end
+        end
+    end
+    CTX.item = it
+end
+-- kind: "dagger" | "tof" (survivor, sesuai item) | "veil" | "stalker" | "hidden" (killer, sesuai killer terpilih)
+function S.awake(kind)
+    if not CTX.on then return true end
+    if kind == "dagger" or kind == "tof" then
+        if CTX.role == "killer" then return false end
+        if CTX.item == "" then return true end
+        return CTX.item:find(kind == "dagger" and "dagger" or "twist", 1, true) ~= nil
+    end
+    if CTX.role == "survivor" then return false end
+    return CTX.killer == "" or CTX.killer:find(kind, 1, true) ~= nil
+end
+pcall(ctxRefresh)
+task.spawn(function()
+    while running do
+        task.wait(0.4)
+        pcall(ctxRefresh)
+    end
+end)
 local MATCH = {
     generator = function(i) return i:IsA("Model") and i.Name:lower() == "generator" end,
     window    = function(i) return i:IsA("PVInstance") and i.Name:lower() == "window" end,
@@ -1738,14 +1786,30 @@ function Tab:Group(titleText, col)
     local holder = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1}, self.cols[col])
     vlist(holder, 7)
-    sectionLabel(holder, titleText, 1)
+    -- header = tombol dropdown: tap buat buka/tutup isi grup (status kesimpen di setelan)
+    local head = new("TextButton", {Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = "",
+        AutoButtonColor = false, LayoutOrder = 1}, holder)
+    local tl = sectionLabel(head, titleText, 1)
+    tl.Size = UDim2.new(1, -24, 0, 14)
+    tl.Position = UDim2.fromOffset(0, 3)
+    local arrow = mkLabel(head, "v", 11, T.dim, F_BOLD)
+    arrow.Size = UDim2.fromOffset(18, 14)
+    arrow.Position = UDim2.new(1, -20, 0, 3)
+    arrow.TextXAlignment = Enum.TextXAlignment.Right
     local card = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundColor3 = T.card, BorderSizePixel = 0, LayoutOrder = 2}, holder)
+        BackgroundColor3 = T.card, BorderSizePixel = 0, LayoutOrder = 2, Visible = false}, holder)
     round(card, 12)
     panel(card)
     outline(card)
     pad(card, 12, 12, 12, 12)
     vlist(card, 9)
+    local function setOpen(v)
+        card.Visible = v and true or false
+        arrow.Text = card.Visible and "^" or "v"
+    end
+    track(head.MouseButton1Click:Connect(function() setOpen(not card.Visible) end))
+    local gid = "GRP_" .. (self.parentTab and (self.parentTab.name .. "/") or "") .. (self.name or "?") .. "_" .. titleText
+    Reg[gid] = {get = function() return card.Visible end, set = function(v) if type(v) == "boolean" then setOpen(v) end end}
     return setmetatable({body = card, tab = self, order = 0, col = col, title = titleText}, Card)
 end
 function Tab:SelectSub(sub)
@@ -2227,7 +2291,7 @@ do
     local sP, sW = tESP:Sub("Player"), tESP:Sub("World")
     local sD = tESP:Sub("Tampilan")
     local cPlayers, cObj = sP:Group("Players", 1), sW:Group("Objek", 1)
-    cObj:Toggle("ESP_ObjOn", "ESP objek lain (pallet/window/dll)", false, function(v) S.objOn = v end)
+    cObj:Toggle("ESP_ObjOn", "ESP objek lain", false, function(v) S.objOn = v end)
     for _, c in ipairs(CATS) do
         local key = c.key
         local target = c.player and cPlayers or cObj
@@ -2244,11 +2308,11 @@ do
     cLbl:Toggle("ESP_Dist", "Jarak player [27M]", true, function(v) S.dist = v end)
     cLbl:Toggle("ESP_ObjDist", "Jarak objek [27M]", false, function(v) S.objDist = v end)
     cLbl:Slider("ESP_TextSize", "Ukuran teks", 10, 24, 13, 1, function(v) S.textSize = v end)
-    cLbl:Slider("ESP_TextDist", "Jarak teks player (0 = bebas)", 0, 1000, 0, 50, function(v) S.textDist = v end, "m")
-    cLbl:Toggle("ESP_Outline", "Outline teks (matiin kalau berat)", true, function(v) S.outline = v if S.espRestyle then S.espRestyle() end end)
+    cLbl:Slider("ESP_TextDist", "Jarak teks player", 0, 1000, 0, 50, function(v) S.textDist = v end, "m")
+    cLbl:Toggle("ESP_Outline", "Outline teks", true, function(v) S.outline = v if S.espRestyle then S.espRestyle() end end)
     local cPerf = sD:Group("Performa ESP", 2)
-    cPerf:Slider("ESP_Rate", "Refresh ESP (naikin kalau lag)", 100, 1000, 250, 50, function(v) S.espMs = v end, "ms")
-    cPerf:Slider("ESP_HLMax", "Maks highlight objek (turunin kalau lag)", 0, 27, 8, 1, function(v) S.hlMax = v end)
+    cPerf:Slider("ESP_Rate", "Refresh ESP", 100, 1000, 250, 50, function(v) S.espMs = v end, "ms")
+    cPerf:Slider("ESP_HLMax", "Maks highlight objek", 0, 27, 8, 1, function(v) S.hlMax = v end)
     local cCone = sP:Group("Area liat killer (tanah)", 2)
     cCone:Toggle("Cone_On", "Aktif", true, function(v) S.cone.on = v end)
     cCone:Slider("Cone_Angle", "Sudut area killer", 20, 120, 60, 5, function(v) S.cone.angle = v end)
@@ -2262,9 +2326,9 @@ do
     -- Mask Jacket (kata user): Richard, Tony, Brandon, Jake, Ritcher, Graham, Alex. Rat = Richter/Ritcher (belum terverifikasi di atribut Mask, cuma Richard & Tony yang pernah ke-scan), dicocokin ke "rat"/"richter"/"ritcher"; label di bawah nampilin nama mask killer sekarang buat ngecek.
     local R = {on = false, warn = true, any = false, t = 0, inside = false, mask = "-"}
     local cRat = sP:Group("Radar Rat (Jacket)", 2)
-    cRat:Toggle("RAT_On", "Radar Rat (cakram 40 / 80 stud)", false, function(v) R.on = v end)
-    cRat:Toggle("RAT_Warn", "Notif kalau kamu masuk 40 stud", true, function(v) R.warn = v end)
-    cRat:Toggle("RAT_Any", "Tampilkan untuk SEMUA mask Jacket (tes nama mask)", false, function(v) R.any = v end)
+    cRat:Toggle("RAT_On", "Radar Rat (40/80 stud)", false, function(v) R.on = v end)
+    cRat:Toggle("RAT_Warn", "Notif masuk 40 stud", true, function(v) R.warn = v end)
+    cRat:Toggle("RAT_Any", "Semua mask Jacket (tes)", false, function(v) R.any = v end)
     local ratLbl = cRat:Label("Mask killer: -")
     local ratFolder = Instance.new("Folder")
     ratFolder.Name = tostring(math.random(1000000, 9999999))
@@ -2595,7 +2659,7 @@ do local function parryInit()
     S.parry.circShow = 60
     cPar:Slider("PAR_Zone", "Jarak zona parry", 4, 25, 14, 1, function(v) S.parry.dist = v end, "m")
     cPar:Slider("PAR_DelayOff", "Tambah / kurang delay", -0.15, 0.2, 0, 0.01, function(v) S.parry.delayOff = v end, "dtk")
-    cPar:Toggle("PAR_Lunge", "Skip kalau ketutup / di luar jangkauan killer", true, function(v) S.parry.lunge = v S.parry.losGate = v end)
+    cPar:Toggle("PAR_Lunge", "Skip kalau ketutup", true, function(v) S.parry.lunge = v S.parry.losGate = v end)
     cPar:Toggle("PAR_Notif", "Notif kalau parry gagal", true, function(v) S.parry.notifFail = v end)
     cPar:Toggle("PAR_Circle", "Garis zona parry", true, function(v) S.parry.circle = v end,
         {id = "PAR_CircleCol", default = S.parry.color, cb = function(c) S.parry.color = c end})
@@ -2603,8 +2667,8 @@ do local function parryInit()
     local cParX = tSurv:Group("Auto parry - lanjutan", 2)
     cParX:Toggle("PAR_Match", "Killer Matchup", true, function(v) S.parry.match = v end)
     cParX:Toggle("PAR_Bait", "Anti rege bait", true, function(v) S.parry.baitCheck = v end)
-    cParX:Slider("PAR_LungeHand", "Jangkauan tangan killer (di luar lunge)", 0, 6, 2.5, 0.5, function(v) S.parry.lungeHand = v end, "m")
-    cParX:Slider("PAR_NearIgnore", "Abaikan penghalang kalau killer lebih dekat dari", 0, 12, 6, 1, function(v) S.parry.nearIgnore = v end, "m")
+    cParX:Slider("PAR_LungeHand", "Jangkauan tangan killer", 0, 6, 2.5, 0.5, function(v) S.parry.lungeHand = v end, "m")
+    cParX:Slider("PAR_NearIgnore", "Abaikan halangan jika dekat", 0, 12, 6, 1, function(v) S.parry.nearIgnore = v end, "m")
     cParX:Toggle("PAR_Log", "Catat log parry (debug)", false, function(v) PARRY_LOG = v end)
     local learned, recent, nopar, stats, idReach, idLag = {}, {}, {}, {}, {}, {}
     local PFILE = BASE .. "jin_parry_btn.json" -- cuma nyimpen tombol/key parry; data animasi ga ditulis ke file
@@ -3620,6 +3684,7 @@ do local function parryInit()
     local function parryTick()
         local P = S.parry
         if not (running and (P.on or P.aggr)) then render("Status: OFF") return end
+        if not S.awake("dagger") then render("Status: tidur (bukan dagger / lagi killer)") return end
         local ks = getKillers()
         for _, k in ipairs(ks) do hookKiller(k) end
         watchAll()
@@ -3758,7 +3823,7 @@ do local function parryInit()
             end
             local r = P.circR or P.dist
             local want = false
-            if P.circle and not S.lobby and hum.Health > 0 then
+            if P.circle and not S.lobby and hum.Health > 0 and S.awake("dagger") then
                 local now = os.clock()
                 if now - ringT > 0.12 then
                     ringT = now
@@ -3883,7 +3948,7 @@ do
     cSA:Dropdown("SA_Area", "Area bidik", {"Sudut kamera", "Lingkaran layar"}, "Sudut kamera", function(v) S.sa.angleMode = v == "Sudut kamera" updRing() end)
     cSA:Slider("SA_Angle", "Sudut bidik (derajat)", 20, 360, 120, 10, function(v) S.sa.fovAngle = v end)
     cSA:Dropdown("SA_Part", "Bagian bidik", {"Auto", "Badan", "Kepala", "Lengan kanan (lama)"}, "Auto", function(v) S.sa.part = v end)
-    cSA:Toggle("SA_Tracer", "Garis tracer ke killer (ijo = siap, merah = ketutup)", true, function(v) S.sa.tracer = v end)
+    cSA:Toggle("SA_Tracer", "Garis tracer ke killer", true, function(v) S.sa.tracer = v end)
     cSA:Slider("SA_TracerW", "Tebal garis tracer", 1, 6, 2, 1, function(v) S.sa.thick = v end)
     local aimLbl, startAimLearn -- grup "Pistol kalibrasi" dihapus (rekam tombol aim, speed, gravitasi): aimLbl tetap nil, startAimLearn tetap kepake internal
     cSA:Dropdown("SA_TracerMode", "Tracer muncul", {"Pas aiming", "Selalu"}, "Pas aiming", function(v) S.sa.aimMode = v end)
@@ -4161,7 +4226,7 @@ do
     local trPart, trClear, trSrc, trT = nil, false, nil, 0
     track(RS.RenderStepped:Connect(function(dt)
         local cam = workspace.CurrentCamera
-        if not (running and S.sa.on and S.sa.tracer and cam and isAiming()) then
+        if not (running and S.sa.on and S.sa.tracer and cam and S.awake("tof") and isAiming()) then
             if tracer.Visible then tracer.Visible = false end
             return
         end
@@ -4209,7 +4274,7 @@ do
         return function(...)
             S.sa.calls = S.sa.calls + 1
             S.sa.lastCall = os.clock()
-            if not (running and S.sa.on) then return orig(...) end
+            if not (running and S.sa.on and S.awake("tof")) then return orig(...) end
             local r = table.pack(orig(...))
             local okC, d, who, why = pcall(computeDir)
             local o = r[1]
@@ -4750,7 +4815,7 @@ cAL:Toggle("AL_Shadows", "Matiin shadow", false,
 cAL:Toggle("AL_Quality", "Render quality terendah", false, function(v) S.al.quality = v setQuality(v) end)
 cAM:Toggle("AL_Sky", "Hapus skybox & awan", false, function(v) AL2.set("sky", v) end)
 cAM:Toggle("AL_Tex", "Hapus tekstur", false, function(v) AL2.set("tex", v) end)
-cAM:Toggle("AL_White", "Semua putih (kecuali player)", false, function(v) AL2.set("white", v) end)
+cAM:Toggle("AL_White", "Semua putih (non-player)", false, function(v) AL2.set("white", v) end)
 cAM:Toggle("AL_Grass", "Hapus rumput", false, function(v) AL2.set("grass", v) end)
 cAM:Toggle("AL_Trees", "Hapus pohon & daun", false, function(v) AL2.set("trees", v) end)
 cAM:Toggle("AL_Lights", "Matiin lampu", false, function(v) AL2.set("lights", v) end)
@@ -4772,7 +4837,7 @@ cAL:Slider("AL_FPS", "FPS cap (0 = jangan ubah)", 0, 240, 0, 10, function(v)
     end
 end)
 local AL_IDS = {"AL_Particles", "AL_PostFX", "AL_Shadows", "AL_Quality", "AL_Sky", "AL_Tex", "AL_White", "AL_Grass", "AL_Trees", "AL_Lights", "AL_Perf"}
-cAM:Button("SUPER ANTI LAG: nyalain semua", function()
+cAM:Button("SUPER ANTI LAG: semua", function()
     for _, id in ipairs(AL_IDS) do local r = Reg[id] if r then r.set(true) end end
     notify("Anti lag", "Semua nyala")
 end)
@@ -4811,11 +4876,11 @@ do
         svSay(v and "ON, nunggu lemparan tombak" or "Status: OFF")
     end)
     cSV:Slider("SV_Angle", "Ukuran lingkaran POV", 20, 170, 70, 5, function(v) SV.angle = v end)
-    cSV:Toggle("SV_Shift", "Perpanjang jangkauan (geser titik lempar, berisiko)", false, function(v)
+    cSV:Toggle("SV_Shift", "Perpanjang jangkauan (risiko)", false, function(v)
         SV.shift = v
         if v then shiftBlocked = false end
     end)
-    cSV:Label("Cara pakai: nyalain Silent Veil, tahan tombol lempar (lock merah muncul di survivor terdekat di dalam lingkaran), lepas. Tombak otomatis dilengkungin sesuai jarak dan gerak survivor. Tahan sampai efek di tombak muncul (sekitar 2 dtk) kalau mau tembus tembok. Hasil lemparan nunjukin kena, kena tembok, atau kadaluarsa dan seberapa jauh dari target.")
+    cSV:Label("Tahan tombol lempar: survivor terdekat di lingkaran di-lock (merah), tombak melengkung otomatis. Tahan ~2 dtk sampai efek muncul buat tembus tembok.")
 
     local function alive(ch)
         local h = ch and ch:FindFirstChildOfClass("Humanoid")
@@ -4850,7 +4915,7 @@ do
     -- (yang sering 0 / telat buat karakter orang lain), jadi prediksi jarak jauh ga ngaco.
     local hist = setmetatable({}, {__mode = "k"})
     track(RS.Heartbeat:Connect(function()
-        if not SV.on then return end
+        if not SV.on or not S.awake("veil") then return end
         local now = os.clock()
         for _, p in ipairs(Players:GetPlayers()) do
             local ch = p.Character
@@ -5645,15 +5710,15 @@ xpcall(function()
         if not v then hlRelease() end
     end)
     cHL:Slider("HL_Range", "Jarak cari target", 30, 200, 100, 5, function(v) HL.range = v end, "m")
-    cHL:Slider("HL_Cone", "Sudut cari (kalau ga lagi chase)", 40, 360, 140, 10, function(v) HL.cone = v end, "der")
+    cHL:Slider("HL_Cone", "Sudut cari target", 40, 360, 140, 10, function(v) HL.cone = v end, "der")
     cHL:Slider("HL_Hold", "Durasi lock kamera", 0.8, 2.5, 1.5, 0.1, function(v) HL.hold = v end, "dtk")
-    cHL:Label("Pencet skill 1 (dash): kamera otomatis ngunci ke survivor yang lagi dikejar, kalau ga ada ke yang terdekat di depan. Cuma yaw yang dikunci, pitch tetap ikut lo. Aktif pas lo Killer Hidden.")
-    cHL:Toggle("HL_Combo", "Tombol combo di layar (loncat > dash)", false, function(v)
+    cHL:Label("Pencet skill 1: kamera (yaw) ngunci ke survivor yang dikejar / terdekat di depan.")
+    cHL:Toggle("HL_Combo", "Tombol combo (loncat+dash)", false, function(v)
         CB.on = v
         cbBuild()
     end)
     cHL:Slider("HL_ComboDelay", "Jeda loncat > dash", 0, 1.5, 0.15, 0.05, function(v) CB.delay = v end, "dtk")
-    cHL:Label("Tombol COMBO bisa digeser. Sekali pencet: skill 2 (loncat), jeda, lalu skill 1 (dash) dengan lock kamera dari fitur di atas. Arahin kamera ke atas dulu biar loncatnya tinggi.")
+    cHL:Label("Tombol COMBO bisa digeser: loncat, jeda, dash. Arahin kamera ke atas dulu.")
     -- toggle yang ngirim input ga ikut disimpan di config (selalu mati pas script dimuat)
     Reg["HL_Combo"] = nil
 
@@ -6469,9 +6534,9 @@ xpcall(function()
     apLbl = cAP:Label("Status: mati")
     cAP:Toggle("AP_On", "Auto Play", false, function(v) apSet(v) end)
     cAP:Toggle("AP_Sprint", "Lari otomatis (sprint)", true, function(v) ap.sprint = v end)
-    cAP:Toggle("AP_Heal", "Heal teman kena hit (BELUM diverifikasi)", false, function(v) ap.heal = v end)
+    cAP:Toggle("AP_Heal", "Heal teman (belum diuji)", false, function(v) ap.heal = v end)
     cAP:Slider("AP_Flee", "Jarak menghindar Killer", 15, 90, 45, 5, function(v) ap.flee = v end, "m")
-    cAP:Label("Biarkan Skill check (F6) tetap ON supaya repair & heal jalan. Heal: default OFF, baru dites via tombol action + prompt heal/bandage/rawat, belum dikonfirmasi di game.")
+    cAP:Label("Skill check (F6) biarin ON biar repair jalan. Heal belum dikonfirmasi.")
 
     local cMW = tMs:Group("Fun menu", 1)
     cMW:Toggle("MW_On", "Moonwalk (nyala terus)", false, function(v) X.mw.latch = v mwSync() end)
@@ -6480,14 +6545,14 @@ xpcall(function()
     cMW:Slider("MW_Swing", "Ayun kanan-kiri", 0, 60, 28, 2, function(v) X.mw.swing = v end, "°")
     cMW:Slider("MW_Freq", "Kecepatan ayun", 3, 16, 8, 1, function(v) X.mw.freq = v end, "Hz")
     cMW:Slider("MW_Smooth", "Kehalusan putar", 6, 30, 14, 1, function(v) X.mw.smooth = v end)
-    cMW:Label("TAHAN tombol ↑↓ buat moonwalk, lepas = balik normal. Mau pindahin tombol: nyalain Mode geser, geser, matiin lagi.")
+    cMW:Label("Tahan tombol ↑↓ buat moonwalk. Mode geser buat mindahin tombol.")
     X.mw.btn = true
     mwBtnBuild()
 
     local cSB = tMs:Group("Speed boost", 1)
     cSB:Toggle("SB_On", "Speed Boost", false, function(v) X.sb.on = v end)
     cSB:Slider("SB_Pct", "Tambahan kecepatan", 5, 100, 15, 5, function(v) X.sb.pct = v end, "%")
-    cSB:Label("Menggeser posisi lewat CFrame. Server bisa mendeteksi gerak terlalu cepat, pakai kecil.")
+    cSB:Label("Geser lewat CFrame. Pakai kecil, server bisa deteksi.")
 
     local cCH = tMs:Group("Crosshair custom", 2)
     cCH:Toggle("CH_On", "Crosshair", false, function(v) X.ch.on = v chBuild() end)
@@ -6671,7 +6736,7 @@ xpcall(function()
         local now = os.clock()
         if now - actAt < 0.5 then return actV end
         actAt = now
-        actV = VL.on and not S.lobby and roleOf(lp) == "killer"
+        actV = VL.on and not S.lobby and roleOf(lp) == "killer" and S.awake("veil")
             and (not VL.veilOnly or (S.svIsVeil and S.svIsVeil()))
         return actV
     end
@@ -6735,7 +6800,7 @@ xpcall(function()
     -- ---------- UI ----------
     local cVL = tKill:Group("Veil lock", 2)
     vlLbl = cVL:Label("Siap: tahan tombol lempar")
-    cVL:Label("Lingkaran = POV Silent Veil. Pas tombol lempar ditahan, survivor TERDEKAT di dalam lingkaran di-lock (merah). Efek tombak muncul = lemparan tembus tembok.")
+    cVL:Label("Lingkaran = POV Silent Veil. Survivor terdekat di dalamnya di-lock (merah) pas lempar.")
     circBuild()
 
     local prevRestore = S.xRestore
@@ -6904,12 +6969,12 @@ xpcall(function()
 
     -- ---------- UI ----------
     local cSP = tabM:Group("Spectator", 1)
-    cSP:Toggle("SPC_On", "Hitung spectator yang nonton lu", true, function(v)
+    cSP:Toggle("SPC_On", "Hitung spectator", true, function(v)
         SP.on = v
         box.Visible = v
         if not v then SP.count, SP.prev, SP.st = 0, 0, {} end
     end)
-    cSP:Label("Ikon mata di layar (bisa digeser). Angka merah = jumlah spectator yang kameranya ngikutin kamera lu.")
+    cSP:Label("Ikon mata bisa digeser. Angka merah = spectator yang nonton lu.")
 
     S.spRestore = function()
         SP.on = false
@@ -6922,7 +6987,7 @@ local cUI = tSet:Group("Tampilan", 1)
 cUI:Dropdown("UI_Size", "Ukuran", {"Kecil", "Sedang", "Besar", "Jumbo"}, "Sedang", function(v) curSize = v applyLayout() end)
 cUI:Dropdown("UI_Ratio", "Rasio", {"4:3", "16:10", "16:9", "21:9"}, "16:9", function(v) curRatio = v applyLayout() end)
 cUI:Dropdown("UI_Theme", "Tema", {"Gelap", "Terang"}, "Gelap", function(v) applyTheme(v == "Terang" and "light" or "dark") end)
-cUI:Toggle("UI_AccentOn", "Warna aksen custom (indikator tab aktif)", false,
+cUI:Toggle("UI_AccentOn", "Warna aksen custom", false,
     function(v)
         S.ui.accentOn = v
         if selectTab and S.selTab then selectTab(S.selTab) end
@@ -6932,13 +6997,14 @@ cUI:Toggle("UI_AccentOn", "Warna aksen custom (indikator tab aktif)", false,
         if selectTab and S.selTab then selectTab(S.selTab) end
     end})
 local cMenu = tSet:Group("Menu", 2)
+cMenu:Toggle("UI_AutoSleep", "Hemat: fitur tidur otomatis", true, function(v) CTX.on = v end)
 cMenu:Button("Reset config", function()
     local p = findFile(CFG_FILE)
     if p and delfile then pcall(delfile, p) end
     notify("Config", "Dihapus, berlaku pas execute ulang")
 end)
 cMenu:Button("Unload Jìn Script", function() cleanup() end)
-cMenu:Label("RightShift = buka/tutup menu.\nDi HP: tap logo (bisa digeser).\nSetting kesimpen otomatis di workspace/jin_hub.")
+cMenu:Label("RightShift = buka/tutup menu. Di HP: tap logo. Setelan kesimpen otomatis.")
 do
     -- Profil setelan: 3 slot, nyimpen semua setelan (Reg) ke jin_profiles.json. Ukuran/rasio/tema menu ga ikut biar ganti profil ga ngubah tampilan.
     local PF_FILE = "jin_profiles.json"
@@ -6961,7 +7027,7 @@ do
     end
     cPf:Dropdown("PF_Slot", "Slot", {"Profil 1", "Profil 2", "Profil 3"}, "Profil 1", function(v) slot = v if lbl then status() end end)
     Reg["PF_Slot"] = nil
-    cPf:Button("Simpan setelan sekarang ke slot", function()
+    cPf:Button("Simpan setelan ke slot", function()
         local data = {}
         for id, r in pairs(Reg) do
             if not SKIP[id] then
