@@ -1786,30 +1786,14 @@ function Tab:Group(titleText, col)
     local holder = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1}, self.cols[col])
     vlist(holder, 7)
-    -- header = tombol dropdown: tap buat buka/tutup isi grup (status kesimpen di setelan)
-    local head = new("TextButton", {Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = "",
-        AutoButtonColor = false, LayoutOrder = 1}, holder)
-    local tl = sectionLabel(head, titleText, 1)
-    tl.Size = UDim2.new(1, -24, 0, 14)
-    tl.Position = UDim2.fromOffset(0, 3)
-    local arrow = mkLabel(head, "v", 11, T.dim, F_BOLD)
-    arrow.Size = UDim2.fromOffset(18, 14)
-    arrow.Position = UDim2.new(1, -20, 0, 3)
-    arrow.TextXAlignment = Enum.TextXAlignment.Right
+    sectionLabel(holder, titleText, 1)
     local card = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundColor3 = T.card, BorderSizePixel = 0, LayoutOrder = 2, Visible = false}, holder)
+        BackgroundColor3 = T.card, BorderSizePixel = 0, LayoutOrder = 2}, holder)
     round(card, 12)
     panel(card)
     outline(card)
     pad(card, 12, 12, 12, 12)
     vlist(card, 9)
-    local function setOpen(v)
-        card.Visible = v and true or false
-        arrow.Text = card.Visible and "^" or "v"
-    end
-    track(head.MouseButton1Click:Connect(function() setOpen(not card.Visible) end))
-    local gid = "GRP_" .. (self.parentTab and (self.parentTab.name .. "/") or "") .. (self.name or "?") .. "_" .. titleText
-    Reg[gid] = {get = function() return card.Visible end, set = function(v) if type(v) == "boolean" then setOpen(v) end end}
     return setmetatable({body = card, tab = self, order = 0, col = col, title = titleText}, Card)
 end
 function Tab:SelectSub(sub)
@@ -2386,6 +2370,177 @@ end
 local cSC = tSurv:Group("Auto skill check", 1)
 cSC:Toggle("SC_Enabled", "Enabled (F6)", true, function(v) S.sc.enabled = v end)
 cSC:Dropdown("SC_Mode", "Mode", {"Instant", "Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = v end)
+-- ===== Instant generator (mode "Instant" di Auto skill check) =====
+-- Dasar: recon generator 2026-12-03. Server ngitung progres ~0.9%/dtk per survivor yang lagi repair (PlayersRepairingCount);
+-- client cuma ngirim RepairEvent(titik, true/false, nil, guid, karakter). Mode Instant ngirim RepairEvent yang sama buat titik lain
+-- di generator itu (guid beda), seolah 4 sisi dikerjain bareng. EKSPERIMEN: belum dites, server bisa nolak atau deteksi.
+-- Skill check milik sesi palsu dibales "success" otomatis; kalau server ngirim RepairAnim buat sesi palsu, posisi lo dibalikin.
+-- Log diagnosa: workspace/jin_hub/instant_gen_log.txt
+do
+    local RepSg = game:GetService("ReplicatedStorage")
+    local HttpS = game:GetService("HttpService")
+    local REPAIR_ANIM = "101968088258360"
+    local IG = {n = 3, sess = nil, gens = {}, genT = 0, fake = {}, fixUntil = 0, goodCF = nil}
+    S.ig = IG
+    local LOGF = "jin_hub/instant_gen_log.txt"
+    local function igLog(...)
+        local p = table.pack(...)
+        for i = 1, p.n do p[i] = tostring(p[i]) end
+        pcall(function()
+            if appendfile then appendfile(LOGF, os.date("%H:%M:%S") .. " | " .. table.concat(p, " | ", 1, p.n) .. "\n") end
+        end)
+    end
+    local function genRemote(name)
+        local r = RepSg:FindFirstChild("Remotes")
+        r = r and r:FindFirstChild("Generator")
+        return r and r:FindFirstChild(name)
+    end
+    local function scanGens()
+        local now = os.clock()
+        if now - IG.genT < 2 then return IG.gens end
+        IG.genT = now
+        local list = {}
+        local map = workspace:FindFirstChild("Map")
+        local folder = map and map:FindFirstChild("Generators")
+        if folder then
+            for _, g in ipairs(folder:GetChildren()) do
+                if g:IsA("Model") then list[#list + 1] = g end
+            end
+        end
+        IG.gens = list
+        return list
+    end
+    local function genPoints(g)
+        local pts = {}
+        for _, c in ipairs(g:GetChildren()) do
+            if c:IsA("BasePart") and c.Name:find("^GeneratorPoint%d") then pts[#pts + 1] = c end
+        end
+        return pts
+    end
+    local function repairingNow(ch)
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        local an = hum and hum:FindFirstChildOfClass("Animator")
+        if not an then return false end
+        for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
+            local a = tr.Animation
+            if a and tostring(a.AnimationId):find(REPAIR_ANIM, 1, true) then return true end
+        end
+        return false
+    end
+    local function igStop(why)
+        local sess = IG.sess
+        if not sess then return end
+        IG.sess = nil
+        local ev, ch = genRemote("RepairEvent"), lp.Character
+        if ev and ch then
+            for _, f in ipairs(sess.fakes) do
+                pcall(function() ev:FireServer(f.pt, false, nil, f.guid, ch) end)
+            end
+        end
+        igLog("STOP", why, "progress=" .. tostring(sess.gen:GetAttribute("RepairProgress")), "count=" .. tostring(sess.gen:GetAttribute("PlayersRepairingCount")))
+        task.delay(3, function() for _, f in ipairs(sess.fakes) do IG.fake[f.guid] = nil end end)
+    end
+    S.igStop = function() igStop("unload") end
+    local function igStart(gen, ownPt)
+        local ev, ch = genRemote("RepairEvent"), lp.Character
+        if not (ev and ch) then return end
+        local fakes = {}
+        for _, pt in ipairs(genPoints(gen)) do
+            if pt ~= ownPt and #fakes < IG.n then
+                local guid = HttpS:GenerateGUID(false):lower()
+                fakes[#fakes + 1] = {pt = pt, guid = guid}
+                IG.fake[guid] = true
+            end
+        end
+        IG.sess = {gen = gen, own = ownPt, fakes = fakes, t = os.clock(), tick = 0, ticks = 0}
+        igLog("START", gen:GetFullName(), "own=" .. ownPt.Name, "fake=" .. #fakes, "progress=" .. tostring(gen:GetAttribute("RepairProgress")), "count=" .. tostring(gen:GetAttribute("PlayersRepairingCount")))
+        for _, f in ipairs(fakes) do
+            pcall(function() ev:FireServer(f.pt, true, nil, f.guid, ch) end)
+            task.wait(0.05)
+        end
+    end
+
+    task.spawn(function()
+        while running do
+            task.wait(0.25)
+            pcall(function()
+                local ch = lp.Character
+                local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+                local on = S.sc.enabled and S.sc.mode == "Instant" and hrp and not S.lobby and roleOf(lp) ~= "killer"
+                if not on then igStop("off") return end
+                local rep = repairingNow(ch)
+                local sess = IG.sess
+                if sess then
+                    if not rep or not sess.gen.Parent then
+                        igStop(rep and "gen hilang" or "berhenti repair")
+                    elseif os.clock() - sess.tick >= 2 and sess.ticks < 120 then
+                        sess.tick, sess.ticks = os.clock(), sess.ticks + 1
+                        igLog("TICK", "progress=" .. tostring(sess.gen:GetAttribute("RepairProgress")), "count=" .. tostring(sess.gen:GetAttribute("PlayersRepairingCount")), "paused=" .. tostring(sess.gen:GetAttribute("ProgressPaused")))
+                    end
+                elseif rep then
+                    local best, bpt, bd = nil, nil, 15
+                    for _, g in ipairs(scanGens()) do
+                        for _, pt in ipairs(genPoints(g)) do
+                            local d = (pt.Position - hrp.Position).Magnitude
+                            if d < bd then best, bpt, bd = g, pt, d end
+                        end
+                    end
+                    if best then igStart(best, bpt) end
+                end
+            end)
+        end
+    end)
+
+    -- balas skill check sesi palsu + balikin posisi kalau game narik karakter ke titik palsu
+    task.spawn(function()
+        local ev
+        for _ = 1, 40 do
+            ev = genRemote("SkillCheckEvent")
+            if ev then break end
+            task.wait(1)
+        end
+        if not ev or not running then return end
+        track(ev.OnClientEvent:Connect(function(gen, pt, token, char, repGuid)
+            if not (IG.fake[repGuid] and char == lp.Character) then return end
+            local res = genRemote("SkillCheckResultEvent")
+            igLog("FAKE-SC", tostring(token), "balas success")
+            task.delay(0.15 + math.random() * 0.2, function()
+                if res then pcall(function() res:FireServer("success", 1, gen, pt, token, char) end) end
+            end)
+        end))
+        local anim = genRemote("RepairAnim")
+        if anim then
+            track(anim.OnClientEvent:Connect(function(_, _, _, _, _, _, guid, char)
+                if IG.fake[guid] and char == lp.Character then
+                    IG.fixUntil = os.clock() + 0.6
+                    igLog("FAKE-ANIM", "posisi dibalikin")
+                end
+            end))
+        end
+        for _, n in ipairs({"SkillCheckFailEvent", "BreakGenEvent"}) do
+            local r = genRemote(n)
+            if r then
+                track(r.OnClientEvent:Connect(function(...)
+                    if IG.sess then igLog("S2C", n, tostring((...))) end
+                end))
+            end
+        end
+    end)
+    track(RS.Heartbeat:Connect(function()
+        if not IG.sess then return end
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        if os.clock() > IG.fixUntil then
+            IG.goodCF = hrp.CFrame
+        elseif IG.goodCF then
+            hrp.CFrame = IG.goodCF
+        end
+    end))
+
+    cSC:Slider("SC_FakeN", "Titik tambahan", 1, 3, 3, 1, function(v) IG.n = v end)
+    cSC:Label("Instant: seolah 4 sisi generator dikerjain bareng. Eksperimen, bisa kedeteksi.")
+end
 do local function parryInit()
     S.parry = {on = false, aggr = false, dist = 14, last = 0, busy = false, method = 2, hitOnly = false, circle = false, color = Color3.fromRGB(170, 0, 255), detect = false, learn = true, pre = false, hitDot = 0.55, block = 0, cdLo = 0, nl = 0, face = false, human = true, earlyK = 0.043}
     local PARRY_DEBUG = false
@@ -7173,6 +7328,7 @@ function cleanup()
     pcall(function() if S.svRestore then S.svRestore() end end)
     pcall(function() if S.fvRestore then S.fvRestore() end end)
     pcall(function() if S.keRestore then S.keRestore() end end)
+    pcall(function() if S.igStop then S.igStop() end end)
     pcall(function() if S.parryFlush then S.parryFlush() end end)
     pcall(function() if S.xRestore then S.xRestore() end end)
     pcall(function() if S.spRestore then S.spRestore() end end)
