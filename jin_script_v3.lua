@@ -2379,7 +2379,7 @@ do
     local RepSg = game:GetService("ReplicatedStorage")
     local HttpS = game:GetService("HttpService")
     local REPAIR_ANIM = "101968088258360"
-    local IG = {dwell = 0.25, sess = nil, gens = {}, genT = 0, fake = {}, real = nil, busy = false, gui = nil, btn = nil, pos = nil, drag = {}}
+    local IG = {animIds = {[REPAIR_ANIM] = true}, dwell = 0.25, sess = nil, gens = {}, genT = 0, fake = {}, real = nil, busy = false, gui = nil, btn = nil, pos = nil, drag = {}}
     S.ig = IG
     local LOGF = "jin_hub/instant_gen_log.txt"
     local function igLog(...)
@@ -2416,13 +2416,18 @@ do
         end
         return pts
     end
+    -- id animasi repair beda per sisi (diumumin server lewat RepairAnim), jadi dikumpulin dinamis; atribut char "repairing" = progres gen (0 kalau ga repair)
     local function repairingNow(ch)
+        local a = ch:GetAttribute("repairing")
+        if (type(a) == "number" and a > 0) or a == true then return true end
+        if IG.real and IG.real.on then return true end
         local hum = ch:FindFirstChildOfClass("Humanoid")
         local an = hum and hum:FindFirstChildOfClass("Animator")
         if not an then return false end
         for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
-            local a = tr.Animation
-            if a and tostring(a.AnimationId):find(REPAIR_ANIM, 1, true) then return true end
+            local an2 = tr.Animation
+            local id = an2 and tostring(an2.AnimationId):match("%d+")
+            if id and IG.animIds[id] then return true end
         end
         return false
     end
@@ -2437,10 +2442,13 @@ do
                 and not (checkcaller and checkcaller()) then
                 local a1, a2, a3, a4 = ...
                 if a2 == true then
-                    IG.real = {pt = a1, guid = a4, t = os.clock()}
-                elseif a2 == false and IG.sess and IG.sess.guids[a4] then
-                    igLog("BLOK-STOP", "guid=" .. tostring(a4):sub(1, 8), tostring(a1))
-                    return nil
+                    IG.real = {pt = a1, guid = a4, t = os.clock(), on = true}
+                elseif a2 == false then
+                    if IG.real and IG.real.guid == a4 then IG.real.on = false end
+                    if IG.sess and IG.sess.guids[a4] then
+                        igLog("BLOK-STOP", "guid=" .. tostring(a4):sub(1, 8), tostring(a1))
+                        return nil
+                    end
                 end
             end
             return old(self, ...)
@@ -2471,7 +2479,6 @@ do
         if not (hrp and ev) or roleOf(lp) == "killer" or S.lobby then return end
         local sess = IG.sess
         if not sess then
-            if not repairingNow(ch) then notify("Generator", "mulai repair dulu") return end
             local best, bpt, bd = nil, nil, 15
             for _, g in ipairs(scanGens()) do
                 for _, pt in ipairs(genPoints(g)) do
@@ -2480,6 +2487,12 @@ do
                 end
             end
             if not best then notify("Generator", "ga ada generator dekat") return end
+            local cnt = tonumber(best:GetAttribute("PlayersRepairingCount")) or 0
+            if not repairingNow(ch) and cnt < 1 then
+                igLog("NO-REPAIR", "attr=" .. tostring(ch:GetAttribute("repairing")), "real=" .. tostring(IG.real and IG.real.on), "count=" .. cnt)
+                notify("Generator", "mulai repair dulu")
+                return
+            end
             local own = bpt
             local real = IG.real
             if real and typeof(real.pt) == "Instance" and real.pt.Parent == best and os.clock() - real.t < 120 then own = real.pt end
@@ -2554,7 +2567,17 @@ do
                 if res then pcall(function() res:FireServer("success", 1, gen, pt, token, char) end) end
             end)
         end))
-        for _, n in ipairs({"SkillCheckFailEvent", "BreakGenEvent", "RepairAnim"}) do
+        local ra = genRemote("RepairAnim")
+        if ra then
+            track(ra.OnClientEvent:Connect(function(_, _, _, animId, _, _, _, char)
+                local id = char == lp.Character and tostring(animId):match("%d+")
+                if id and not IG.animIds[id] then
+                    IG.animIds[id] = true
+                    igLog("ANIM-ID", id)
+                end
+            end))
+        end
+        for _, n in ipairs({"SkillCheckFailEvent", "BreakGenEvent"}) do
             local r = genRemote(n)
             if r then
                 track(r.OnClientEvent:Connect(function(...)
