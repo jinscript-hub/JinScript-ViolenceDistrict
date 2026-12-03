@@ -27,31 +27,11 @@ local RS = (function()
         r.n, r.sum = r.n + 1, r.sum + dt
         if dt > r.max then r.max = dt end
     end
-    local function wrapSig(sig)
-        return setmetatable({
-            Connect = function(_, f)
-                local nm = "L?"
-                pcall(function()
-                    nm = "L" .. tostring((debug.info and debug.info(f, "l")) or (debug.getinfo and debug.getinfo(f).linedefined) or "?")
-                end)
-                return sig:Connect(function(...)
-                    if not prof.on then return f(...) end
-                    local t0 = os.clock()
-                    f(...)
-                    prof.add(nm, t0)
-                end)
-            end,
-        }, {__index = function(_, k)
-            local v = sig[k]
-            if type(v) == "function" then return function(_, ...) return v(sig, ...) end end
-            return v
-        end})
-    end
     return setmetatable({
         prof = prof,
-        Heartbeat = wrapSig(real.Heartbeat),
-        RenderStepped = wrapSig(real.RenderStepped),
-        Stepped = wrapSig(real.Stepped),
+        Heartbeat = real.Heartbeat,
+        RenderStepped = real.RenderStepped,
+        Stepped = real.Stepped,
     }, {__index = function(_, k)
         local v = real[k]
         if type(v) == "function" then return function(_, ...) return v(real, ...) end end
@@ -1614,7 +1594,10 @@ track(closeBtn.MouseLeave:Connect(function() closeIc:Tween(T.dim, 0.15) end))
 track(closeBtn.MouseButton1Click:Connect(function() setOpen(false) end))
 draggable(header, main)
 local SOCIAL = assetOf(SOCIAL_ID, SOCIAL_FILE)
-local SOC_ORDER = {"YouTube", "TikTok", "WhatsApp", "Discord"}
+local SOC_ORDER = {}
+for _, nameKey in ipairs({"YouTube", "TikTok", "WhatsApp", "Discord"}) do
+    if LINKS[nameKey] and LINKS[nameKey] ~= "" then SOC_ORDER[#SOC_ORDER + 1] = nameKey end
+end
 local SOC_RECT = {
     YouTube = {6, 0, 138, 108}, TikTok = {160, 0, 102, 108},
     WhatsApp = {272, 0, 102, 108}, Discord = {374, 0, 138, 108},
@@ -1790,9 +1773,9 @@ function Tab:Group(titleText, col)
         BackgroundColor3 = T.card, BorderSizePixel = 0, LayoutOrder = 2}, holder)
     round(card, 12)
     panel(card)
-    outline(card)
-    pad(card, 12, 12, 12, 12)
-    vlist(card, 9)
+    outline(card).Transparency = 0.45
+    pad(card, 14, 13, 14, 13)
+    vlist(card, 10)
     return setmetatable({body = card, tab = self, order = 0, col = col, title = titleText}, Card)
 end
 function Tab:SelectSub(sub)
@@ -1845,7 +1828,7 @@ function Card:nextOrder()
 end
 function Card:Toggle(id, txt, default, cb, color)
     local o = self:nextOrder()
-    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = o}, self.body)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, LayoutOrder = o}, self.body)
     indexFeature(self, txt, row)
     local lb = mkLabel(row, txt, 12, T.text)
     lb.Size = UDim2.new(1, color and -78 or -50, 1, 0)
@@ -2288,8 +2271,8 @@ do
     cRange:Slider("ESP_MaxDist", "Jarak max objek (0 = bebas)", 0, 3000, 600, 50, function(v) S.maxDist = v end, "m")
     local cLbl = sD:Group("Label", 1)
     cLbl:Toggle("ESP_Names", "Nama", true, function(v) S.names = v end)
-    cLbl:Toggle("ESP_Dist", "Jarak player [27M]", true, function(v) S.dist = v end)
-    cLbl:Toggle("ESP_ObjDist", "Jarak objek [27M]", false, function(v) S.objDist = v end)
+    cLbl:Toggle("ESP_Dist", "Jarak ke player", true, function(v) S.dist = v end)
+    cLbl:Toggle("ESP_ObjDist", "Jarak ke objek", false, function(v) S.objDist = v end)
     cLbl:Slider("ESP_TextSize", "Ukuran teks", 10, 24, 13, 1, function(v) S.textSize = v end)
     cLbl:Slider("ESP_TextDist", "Jarak teks player", 0, 1000, 0, 50, function(v) S.textDist = v end, "m")
     cLbl:Toggle("ESP_Outline", "Outline teks", true, function(v) S.outline = v if S.espRestyle then S.espRestyle() end end)
@@ -2311,7 +2294,7 @@ do
     local cRat = sP:Group("Radar Rat (Jacket)", 2)
     cRat:Toggle("RAT_On", "Radar Rat (40/80 stud)", false, function(v) R.on = v end)
     cRat:Toggle("RAT_Warn", "Notif masuk 40 stud", true, function(v) R.warn = v end)
-    cRat:Toggle("RAT_Any", "Semua mask Jacket (tes)", false, function(v) R.any = v end)
+    cRat:Toggle("RAT_Any", "Semua mask Jacket (beta)", false, function(v) R.any = v end)
     local ratLbl = cRat:Label("Mask killer: -")
     local ratFolder = Instance.new("Folder")
     ratFolder.Name = tostring(math.random(1000000, 9999999))
@@ -2367,7 +2350,7 @@ do
     end))
 end
 local cSC = tSurv:Group("Auto skill check", 1)
-cSC:Toggle("SC_Enabled", "Enabled (F6)", true, function(v) S.sc.enabled = v end)
+cSC:Toggle("SC_Enabled", "Aktif (F6)", true, function(v) S.sc.enabled = v end)
 cSC:Dropdown("SC_Mode", "Mode", {"Instant", "Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = v end)
 -- ===== Putar generator (tombol GEN di layar) =====
 -- Dasar: recon generator 2026-12-03. Server ngitung progres ~0.9%/dtk per sesi repair (PlayersRepairingCount); client cuma ngirim
@@ -5057,7 +5040,7 @@ do
         "ESP_Rate", "ESP_HLMax", "ESP_Outline", "ESP_ObjDist", "ESP_TextDist", "Cone_On"}
     local LITE_SET = {ESP_Rate = 600, ESP_HLMax = 3, ESP_Outline = false, ESP_ObjDist = false, ESP_TextDist = 100, Cone_On = false}
     local saved
-    cAL:Toggle("LITE_On", "MODE HEMAT LAG (satu tap)", false, function(v)
+    cAL:Toggle("LITE_On", "Mode hemat lag (satu tap)", false, function(v)
         if v then
             if saved then return end
             saved = {}
@@ -5118,7 +5101,7 @@ cAL:Slider("AL_FPS", "FPS cap (0 = jangan ubah)", 0, 240, 0, 10, function(v)
     end
 end)
 local AL_IDS = {"AL_Particles", "AL_PostFX", "AL_Shadows", "AL_Quality", "AL_Sky", "AL_Tex", "AL_White", "AL_Grass", "AL_Trees", "AL_Lights", "AL_Perf"}
-cAM:Button("SUPER ANTI LAG: semua", function()
+cAM:Button("Nyalain semua anti lag", function()
     for _, id in ipairs(AL_IDS) do local r = Reg[id] if r then r.set(true) end end
     notify("Anti lag", "Semua nyala")
 end)
@@ -6815,7 +6798,7 @@ xpcall(function()
     apLbl = cAP:Label("Status: mati")
     cAP:Toggle("AP_On", "Auto Play", false, function(v) apSet(v) end)
     cAP:Toggle("AP_Sprint", "Lari otomatis (sprint)", true, function(v) ap.sprint = v end)
-    cAP:Toggle("AP_Heal", "Heal teman (belum diuji)", false, function(v) ap.heal = v end)
+    cAP:Toggle("AP_Heal", "Heal teman (beta)", false, function(v) ap.heal = v end)
     cAP:Slider("AP_Flee", "Jarak menghindar Killer", 15, 90, 45, 5, function(v) ap.flee = v end, "m")
     cAP:Label("Skill check (F6) biarin ON biar repair jalan. Heal belum dikonfirmasi.")
 
