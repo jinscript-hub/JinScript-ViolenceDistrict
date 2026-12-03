@@ -5377,9 +5377,293 @@ xpcall(function()
     cKE:Toggle("KE_NSD", "No Slowdown Killer", false, function(v) KE.nsd = v end)
     cKE:Label("Fitur ini cuma aktif pas role lo Killer.")
 
+    -- ===== Hidden lock (skill 1 / dash) =====
+    -- Dasar: log recon Hidden 2026-12-03 (hidden_recon.txt, 3x dash).
+    --   skill 1 mulai dari animasi 98163597193511 (Action2, len 2.65); dash beneran jalan ~0.92-1.0 dtk sesudahnya
+    --   (client kirim M2StartAC lalu M2, tanpa argumen). Arah dash = arah HORIZONTAL kamera (dirXZ == camXZ di ketiga sampel),
+    --   awal ~160-190 stud/dtk, jarak ~35 stud, selesai ~0.35 dtk. Jadi cukup puter yaw kamera ke survivor selama jendela itu,
+    --   tanpa hook remote. Pitch tetap ikut lo. Atribut char ChaseTargetUserId dipakai buat target yang lagi dikejar
+    --   (BELUM pernah keisi di log, karena sampelnya tanpa survivor) -> fallback survivor terdekat di depan.
+    local HL = {on = false, range = 100, cone = 140, hold = 1.5, untilT = 0, startT = 0, target = nil, bound = false, stopConn = nil, warnT = 0}
+    KE.hl = HL
+    local HL_ANIM = "98163597193511"
+    local HL_BIND = "JinHiddenLock"
+    local RSreal = game:GetService("RunService")
+
+    local function isHiddenKiller()
+        local ch = lp.Character
+        if not ch then return false end
+        for _, a in ipairs({"MorphedKiller", "SelectedKiller"}) do
+            local v = ch:GetAttribute(a) or lp:GetAttribute(a)
+            if type(v) == "string" and v:lower():find("hidden", 1, true) then return true end
+        end
+        return false
+    end
+
+    local function hlSurvivorHrp(pl, origin, range)
+        if not pl or pl == lp then return nil end
+        local ch = pl.Character
+        if not ch or isSpectator(pl) or roleOf(pl) == "killer" then return nil end
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        local hrp = ch:FindFirstChild("HumanoidRootPart")
+        if not (hum and hrp) or hum.Health <= 0 or ch:GetAttribute("Knocked") == true then return nil end
+        if (hrp.Position - origin).Magnitude > range then return nil end
+        return hrp
+    end
+
+    local function hlPick(origin, look)
+        local ch = lp.Character
+        local id = ch and ch:GetAttribute("ChaseTargetUserId")
+        if type(id) == "number" and id > 0 then
+            local pl = Players:GetPlayerByUserId(id)
+            if hlSurvivorHrp(pl, origin, HL.range * 1.5) then return pl end
+        end
+        local flat = Vector3.new(look.X, 0, look.Z)
+        if flat.Magnitude < 0.01 then return nil end
+        flat = flat.Unit
+        local half = math.rad(HL.cone / 2)
+        local best, bestD
+        for _, pl in ipairs(Players:GetPlayers()) do
+            local hrp = hlSurvivorHrp(pl, origin, HL.range)
+            if hrp then
+                local d = hrp.Position - origin
+                local f = Vector3.new(d.X, 0, d.Z)
+                if f.Magnitude > 0.1 then
+                    local ang = math.acos(math.clamp(flat:Dot(f.Unit), -1, 1))
+                    if ang <= half and (not bestD or d.Magnitude < bestD) then best, bestD = pl, d.Magnitude end
+                end
+            end
+        end
+        return best
+    end
+
+    local function hlRelease()
+        HL.untilT, HL.target = 0, nil
+        if HL.bound then
+            HL.bound = false
+            pcall(function() RSreal:UnbindFromRenderStep(HL_BIND) end)
+        end
+        if HL.stopConn then
+            pcall(function() HL.stopConn:Disconnect() end)
+            HL.stopConn = nil
+        end
+    end
+
+    -- jalan SESUDAH skrip kamera bawaan (Camera priority + 1), jadi yaw kita yang menang tiap frame
+    local function hlStep()
+        local cam = workspace.CurrentCamera
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not (running and HL.on and cam and hrp) or os.clock() >= HL.untilT then
+            hlRelease()
+            return
+        end
+        local tch = HL.target and HL.target.Character
+        local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
+        if not thrp then
+            HL.target = hlPick(hrp.Position, cam.CFrame.LookVector)
+            return
+        end
+        local tpos = thrp.Position
+        local vel = thrp.AssemblyLinearVelocity
+        local dist = (tpos - hrp.Position).Magnitude
+        tpos = tpos + Vector3.new(vel.X, 0, vel.Z) * math.min(0.3, dist / 120)
+        local d = tpos - hrp.Position
+        local flat = Vector3.new(d.X, 0, d.Z)
+        if flat.Magnitude < 0.5 then return end
+        flat = flat.Unit
+        local look = cam.CFrame.LookVector
+        local py = look.Y
+        local h = math.sqrt(math.max(0, 1 - py * py))
+        local pos = cam.CFrame.Position
+        cam.CFrame = CFrame.new(pos, pos + Vector3.new(flat.X * h, py, flat.Z * h))
+    end
+
+    local function hlStart(tr)
+        if not HL.on or roleOf(lp) ~= "killer" or not isHiddenKiller() then return end
+        local cam = workspace.CurrentCamera
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not (cam and hrp) then return end
+        hlRelease()
+        local pl = hlPick(hrp.Position, cam.CFrame.LookVector)
+        local now = os.clock()
+        if not pl then
+            if now - HL.warnT > 3 then
+                HL.warnT = now
+                notify("Hidden lock", "ga ada survivor dalam jarak " .. tostring(HL.range) .. "m")
+            end
+            return
+        end
+        HL.target, HL.startT, HL.untilT = pl, now, now + HL.hold
+        -- kalau skill dibatalin sebelum M2StartAC (~0.72 dtk), lepas kuncian
+        if tr then
+            HL.stopConn = tr.Stopped:Connect(function()
+                if os.clock() - HL.startT < 0.6 then hlRelease() end
+            end)
+        end
+        HL.bound = true
+        RSreal:BindToRenderStep(HL_BIND, Enum.RenderPriority.Camera.Value + 1, hlStep)
+    end
+
+    local function hlHookChar(ch)
+        task.spawn(function()
+            local hum = ch:WaitForChild("Humanoid", 10)
+            local animator = hum and (hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5))
+            if not animator or not running then return end
+            track(animator.AnimationPlayed:Connect(function(tr)
+                local a = tr.Animation
+                if a and tostring(a.AnimationId):find(HL_ANIM, 1, true) then hlStart(tr) end
+            end))
+        end)
+    end
+    track(lp.CharacterAdded:Connect(hlHookChar))
+    if lp.Character then hlHookChar(lp.Character) end
+
+    -- ===== Tombol combo Hidden: skill 2 (loncat) -> skill 1 (dash) =====
+    -- Dasar: recon Hidden-mob 2026-12-03. PlayerGui["Hidden-mob"].Controls.move1 = skill 2 (loncat), .move2 = skill 1 (dash)
+    -- (cocok sama koordinat tap di dua log). Masing-masing punya 1 koneksi MouseButton1Click dari script "Powers" di karakter,
+    -- jadi cukup di-fire. BELUM diuji: apa server nerima skill 1 pas masih di udara, dan apa firesignal jalan di executor.
+    local CB = {on = false, delay = 0.15, busy = false, gui = nil, btn = nil, pos = nil}
+    KE.cb = CB
+    local cbDrag = {}
+
+    local function cbButton(name)
+        local g = lp:FindFirstChild("PlayerGui")
+        g = g and g:FindFirstChild("Hidden-mob")
+        local c = g and g:FindFirstChild("Controls")
+        return c and c:FindFirstChild(name)
+    end
+    local function cbClick(b)
+        if not b then return false end
+        if firesignal then
+            if pcall(firesignal, b.MouseButton1Click) then return true end
+        end
+        if getconnections then
+            local ok, cons = pcall(getconnections, b.MouseButton1Click)
+            if ok and type(cons) == "table" and cons[1] and pcall(function() cons[1]:Fire() end) then return true end
+        end
+        return false
+    end
+    local function cbRun()
+        if CB.busy or not running then return end
+        if roleOf(lp) ~= "killer" or not isHiddenKiller() then
+            notify("Combo Hidden", "cuma jalan pas lo killer Hidden")
+            return
+        end
+        local m1, m2 = cbButton("move1"), cbButton("move2")
+        if not (m1 and m2) then
+            notify("Combo Hidden", "tombol skill Hidden-mob ga ketemu")
+            return
+        end
+        CB.busy = true
+        task.spawn(function()
+            if cbClick(m1) then
+                task.wait(CB.delay)
+                cbClick(m2)
+            else
+                notify("Combo Hidden", "firesignal/getconnections ga didukung executor ini")
+            end
+            task.wait(0.3)
+            CB.busy = false
+        end)
+    end
+    local function cbClear()
+        if CB.gui then pcall(function() CB.gui:Destroy() end) end
+        CB.gui, CB.btn = nil, nil
+        cbDrag.input = nil
+    end
+    local function cbBuild()
+        cbClear()
+        if not CB.on or not running then return end
+        local g = Instance.new("ScreenGui")
+        g.Name = "JinHiddenCombo"
+        g.ResetOnSpawn = false
+        g.IgnoreGuiInset = true
+        g.DisplayOrder = 21
+        attach(g)
+        CB.gui = g
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+        local b = Instance.new("TextButton")
+        b.Name = "Combo"
+        b.Size = UDim2.fromOffset(56, 56)
+        b.Position = CB.pos or UDim2.fromOffset(math.max(0, vp.X - 230), math.floor(vp.Y * 0.2))
+        b.AutoButtonColor = false
+        b.Active = true
+        b.Text = "COMBO"
+        b.TextSize = 11
+        b.Font = Enum.Font.SourceSansBold
+        b.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+        b.TextColor3 = Color3.fromRGB(240, 240, 240)
+        b.BorderSizePixel = 0
+        local uc = Instance.new("UICorner")
+        uc.CornerRadius = UDim.new(0.5, 0)
+        uc.Parent = b
+        local st = Instance.new("UIStroke")
+        st.Color = Color3.fromRGB(90, 90, 90)
+        st.Thickness = 1.5
+        st.Parent = b
+        b.Parent = g
+        CB.btn = b
+        b.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                cbDrag.input, cbDrag.moved = i, false
+                cbDrag.from, cbDrag.startPos = i.Position, b.AbsolutePosition
+            end
+        end)
+    end
+    -- listener global dibuat sekali; pakai input object yang sama biar jempol joystick/kamera ga ikut narik tombol
+    track(UIS.InputChanged:Connect(function(i)
+        local d, b = cbDrag.input, CB.btn
+        if not d or not b then return end
+        local isMouse = d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement
+        if not (isMouse or i == d) then return end
+        local delta = i.Position - cbDrag.from
+        if delta.Magnitude > 8 then cbDrag.moved = true end
+        if cbDrag.moved then
+            local cam = workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+            local x = math.clamp(cbDrag.startPos.X + delta.X, 0, math.max(0, vp.X - 56))
+            local y = math.clamp(cbDrag.startPos.Y + delta.Y, 0, math.max(0, vp.Y - 56))
+            b.Position = UDim2.fromOffset(x, y)
+            CB.pos = b.Position
+        end
+    end))
+    track(UIS.InputEnded:Connect(function(i)
+        local d = cbDrag.input
+        if d and i == d then
+            local moved = cbDrag.moved
+            cbDrag.input = nil
+            if not moved then cbRun() end
+        end
+    end))
+
+    local cHL = tKill:Group("Hidden lock (skill 1)", 2)
+    cHL:Toggle("HL_On", "Auto lock dash ke survivor", false, function(v)
+        HL.on = v
+        if not v then hlRelease() end
+    end)
+    cHL:Slider("HL_Range", "Jarak cari target", 30, 200, 100, 5, function(v) HL.range = v end, "m")
+    cHL:Slider("HL_Cone", "Sudut cari (kalau ga lagi chase)", 40, 360, 140, 10, function(v) HL.cone = v end, "der")
+    cHL:Slider("HL_Hold", "Durasi lock kamera", 0.8, 2.5, 1.5, 0.1, function(v) HL.hold = v end, "dtk")
+    cHL:Label("Pencet skill 1 (dash): kamera otomatis ngunci ke survivor yang lagi dikejar, kalau ga ada ke yang terdekat di depan. Cuma yaw yang dikunci, pitch tetap ikut lo. Aktif pas lo Killer Hidden.")
+    cHL:Toggle("HL_Combo", "Tombol combo di layar (loncat > dash)", false, function(v)
+        CB.on = v
+        cbBuild()
+    end)
+    cHL:Slider("HL_ComboDelay", "Jeda loncat > dash", 0, 1.5, 0.15, 0.05, function(v) CB.delay = v end, "dtk")
+    cHL:Label("Tombol COMBO bisa digeser. Sekali pencet: skill 2 (loncat), jeda, lalu skill 1 (dash) dengan lock kamera dari fitur di atas. Arahin kamera ke atas dulu biar loncatnya tinggi.")
+    -- toggle yang ngirim input ga ikut disimpan di config (selalu mati pas script dimuat)
+    Reg["HL_Combo"] = nil
+
     S.keRestore = function()
         KE.stalk, KE.nsd = false, false
         stalkRelease()
+        HL.on = false
+        hlRelease()
+        CB.on = false
+        cbClear()
     end
 end, function(e) warn("[jin] Killer Extras gagal dipasang: " .. tostring(e)) end)
 
