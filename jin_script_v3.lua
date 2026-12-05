@@ -2756,6 +2756,9 @@ do local function parryInit()
     -- Jalur lunge dipotong raycast badan kalau kehalang objek solid (pallet / window / tembok), jadi killer di balik penghalang
     -- ga dianggap nyampe cuma gara-gara radius flat. Killer tanpa atribut lunge pakai zona lama (dist + bonus) sebagai panjang lunge.
     local LUNGE_BODY, LUNGE_LEAD = 1.2, 0.12
+    -- penghalang cuma dianggap ngalangin kalau pusat kotaknya lebih deket ke killer daripada ke kita (selisih minimal segini, stud).
+    -- Tanpa ini, kotak window/pallet yang gede (kena trigger/zona vault) nelen posisi kita pas kita di depannya, killer di belakang.
+    local MAP_FRONT_MARGIN = 1.5
     local function lungeLen(k)
         local sp, du = k.char:GetAttribute("lungespeed"), k.char:GetAttribute("lungeduration")
         if type(sp) == "number" and type(du) == "number" and sp > 0 and du > 0 then return sp * du end
@@ -2805,7 +2808,7 @@ do local function parryInit()
         local ab = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
         local abl = ab.Magnitude
         if abl < 0.5 or type(found) ~= "table" then return nil end
-        local bestD, bestN
+        local bestD, bestN, ign
         for _, cat in ipairs({"pallet", "window"}) do
             local reg = found[cat]
             if reg then
@@ -2827,8 +2830,14 @@ do local function parryInit()
                                         return o.CFrame, o.Size
                                     end)
                                     if okB and cf and size and cf.Position.Y - size.Y / 2 < a.Y + 2 and cf.Position.Y + size.Y / 2 > a.Y - 4 then
-                                        local te = segBox(a, b, cf, size)
-                                        if te and (not bestD or te * abl < bestD) then bestD, bestN = te * abl, cat end
+                                        local cp = cf.Position
+                                        local along = ((cp.X - a.X) * ab.X + (cp.Z - a.Z) * ab.Z) / abl -- jarak pusat objek dari killer, searah killer -> kita
+                                        if along > abl - MAP_FRONT_MARGIN then
+                                            ign = ign or cat -- objek di depan / sejajar kita, bukan di antara killer dan kita
+                                        else
+                                            local te = segBox(a, b, cf, size)
+                                            if te and (not bestD or te * abl < bestD) then bestD, bestN = te * abl, cat end
+                                        end
                                     end
                                 end
                             end
@@ -2837,7 +2846,7 @@ do local function parryInit()
                 end
             end
         end
-        return bestD, bestN
+        return bestD, bestN, ign
     end
     -- nil = lunge killer bisa nyampe ke kita; string = alasan skip. Return ke-2 = info buat log.
     local function lungeVerdict(k, hrp)
@@ -2869,7 +2878,8 @@ do local function parryInit()
                 if s < stop then stop, blk = s, r.Instance.Name end
             end
         end
-        local od, on = mapBlock(kp, tp)
+        local od, on, ign = mapBlock(kp, tp)
+        if ign then info = info .. (" | %s di depan kita (diabaikan)"):format(ign) end
         if od then
             local s = math.max(0, od - LUNGE_BODY)
             info = info .. (" | %s di %.1fm"):format(on, od)
