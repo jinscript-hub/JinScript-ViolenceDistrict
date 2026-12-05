@@ -4227,8 +4227,30 @@ do
             if p.Character then ex[#ex + 1] = p.Character end
         end
         saRay.FilterDescendantsInstances = ex
-        local ok, r = pcall(function() return workspace:Raycast(origin, pos - origin, saRay) end)
-        return not (ok and r ~= nil)
+        saRay.IgnoreWater = true
+        -- meniru piercingBlockcast di TwistoffateEffects: blockcast 0.5, part tembus pandang (Transparency > 0.01, selain HRP) ga dianggap tembok
+        local from, vec = origin, pos - origin
+        for _ = 1, 10 do
+            if vec.Magnitude <= 0.01 then return true end
+            local dirU = vec.Unit
+            local ok, r = pcall(function()
+                return workspace:Blockcast(CFrame.new(from, from + dirU), Vector3.new(0.5, 0.5, 0.5), vec, saRay)
+            end)
+            if not ok then
+                ok, r = pcall(function() return workspace:Raycast(from, vec, saRay) end)
+                if not ok then return true end
+            end
+            if not r then return true end
+            local inst = r.Instance
+            if not (inst.Transparency > 0.01 and inst.Name ~= "HumanoidRootPart") then return false end
+            ex[#ex + 1] = inst
+            saRay.FilterDescendantsInstances = ex
+            local left = vec.Magnitude - r.Distance
+            if left <= 0 then return true end
+            from = r.Position + dirU * 0.01
+            vec = dirU * left
+        end
+        return true
     end
     local PART_SETS = {
         badan  = {"HumanoidRootPart", "UpperTorso", "Torso"},
@@ -4368,8 +4390,28 @@ do
         if not best then return nil, any and "killer di luar area bidik/jarak" or "killer ga kedeteksi" end
         return best, {key = bestKey, clear = rayClear(origin, best.Position)}
     end
+    -- Asal peluru di game (TwistoffateEffects.own / aimDirection): BUKAN moncong pistol, tapi titik 0.7 kanan, 1.373 atas, 2.5 depan
+    -- HumanoidRootPart, ditarik mundur kalau ada tembok (safeOrigin: blockcast 0.5). Arah silent aim dihitung dari titik ini.
+    local function gameOrigin()
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not hrp then return nil end
+        local from = hrp.Position + Vector3.new(0, 1.373, 0)
+        local to = (hrp.CFrame * CFrame.new(0.7, 1.373, -2.5)).Position
+        local v = to - from
+        if v.Magnitude <= 0 then return to end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = {ch}
+        rp.IgnoreWater = true
+        local ok, hit = pcall(function()
+            return workspace:Blockcast(CFrame.new(from, to), Vector3.new(0.5, 0.5, 0.5), v, rp)
+        end)
+        if ok and hit then return hit.Position - v.Unit * 0.5 end
+        return to
+    end
     local function computeDir()
-        local origin = muzzlePos()
+        local origin = gameOrigin() or muzzlePos()
         if not origin then
             local h = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
             origin = h and h.Position
@@ -4501,7 +4543,7 @@ do
         if trT >= 0.05 then -- pilih target + raycast 20x/dtk, gambar garis tiap frame
             trT = 0
             trSrc = muzzleInst()
-            local origin = instPos(trSrc)
+            local origin = gameOrigin() or instPos(trSrc)
             if not origin then
                 local h = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
                 origin = h and h.Position
