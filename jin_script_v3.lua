@@ -4162,7 +4162,7 @@ do local function parryInit()
 end parryInit() end
 do
     -- Silent aim Twist of Fate: ganti aimDirection milik game (modul), tanpa hook remote
-    S.sa = {on = false, radius = 150, maxDist = 150, maxAngle = 180, flat = false, predict = false, circle = true, calls = 0, angleMode = true, fovAngle = 120, part = "Auto", tracer = true, thick = 2, speed = 800, drop = 0, aimMode = "Pas aiming", lastCall = 0}
+    S.sa = {on = false, radius = 150, maxDist = 150, maxAngle = 180, flat = false, predict = false, circle = true, calls = 0, angleMode = true, free = true, fovAngle = 120, part = "Auto", tracer = true, thick = 2, speed = 800, drop = 0, aimMode = "Pas aiming", lastCall = 0}
     local cSA = tSurv:Group("Silent aim (Twist of Fate)", 1)
     local saLbl = cSA:Label("Status: OFF")
     local pendingTxt
@@ -4209,7 +4209,7 @@ do
     cSA:Slider("SA_Radius", "Ukuran lingkaran (px)", 40, 400, 150, 10, function(v) S.sa.radius = v updRing() end)
     cSA:Toggle("SA_Circle", "Tampilkan lingkaran FOV", true, function(v) S.sa.circle = v updRing() end)
     cSA:Slider("SA_Dist", "Jarak max killer", 20, 300, 150, 10, function(v) S.sa.maxDist = v end, "m")
-    cSA:Dropdown("SA_Area", "Area bidik", {"Sudut kamera", "Lingkaran layar"}, "Sudut kamera", function(v) S.sa.angleMode = v == "Sudut kamera" updRing() end)
+    cSA:Dropdown("SA_Area", "Area bidik", {"Semua arah", "Sudut kamera", "Lingkaran layar"}, "Semua arah", function(v) S.sa.free = v == "Semua arah" S.sa.angleMode = v ~= "Lingkaran layar" updRing() end)
     cSA:Slider("SA_Angle", "Sudut bidik (derajat)", 20, 360, 120, 10, function(v) S.sa.fovAngle = v end)
     cSA:Dropdown("SA_Part", "Bagian bidik", {"Auto", "Badan", "Kepala", "Lengan kanan (lama)"}, "Auto", function(v) S.sa.part = v end)
     cSA:Toggle("SA_Tracer", "Garis tracer ke killer", true, function(v) S.sa.tracer = v end)
@@ -4256,6 +4256,7 @@ do
         badan  = {"HumanoidRootPart", "UpperTorso", "Torso"},
         kepala = {"Head"},
         lengan = {"Right Arm", "RightUpperArm", "RightLowerArm", "RightHand"}, -- R6 / R15
+        kiri   = {"Left Arm", "LeftUpperArm", "LeftLowerArm", "LeftHand"},
     }
     local function firstPart(char, names)
         for _, n in ipairs(names) do
@@ -4263,13 +4264,23 @@ do
             if a and a:IsA("BasePart") then return a end
         end
     end
-    -- return part, nama bagian. Auto = badan -> kepala -> lengan, ambil yang pertama ga ketutup dari moncong (kalau semua ketutup: badan)
+    -- Urutan bagian buat mode Auto menurut posisi penembak relatif ke killer (pakai arah hadap HRP killer):
+    -- dari depan/belakang = badan lalu kepala, dari sisi kanan killer = lengan kanan dulu, dari sisi kiri = lengan kiri dulu.
+    local function sideKeys(khrp, origin)
+        if not (khrp and origin) then return {"badan", "kepala", "lengan"} end
+        local rel = khrp.CFrame:PointToObjectSpace(origin)
+        local ang = math.deg(math.atan2(rel.X, -rel.Z)) -- 0 = depan killer, +90 = kanan killer
+        if ang > 45 and ang <= 135 then return {"lengan", "badan", "kepala"} end
+        if ang < -45 and ang >= -135 then return {"kiri", "badan", "kepala"} end
+        return {"badan", "kepala"}
+    end
+    -- return part, nama bagian. Auto = urutan dari sideKeys, ambil yang pertama ga ketutup dari asal peluru (kalau semua ketutup: badan)
     local function aimPart(char, hrp, origin)
         local mode = S.sa.part
         if mode == "Badan" then return firstPart(char, PART_SETS.badan) or hrp, "badan" end
         if mode == "Kepala" then return firstPart(char, PART_SETS.kepala) or hrp, "kepala" end
         if mode == "Lengan kanan (lama)" then return firstPart(char, PART_SETS.lengan) or hrp, "lengan" end
-        for _, key in ipairs({"badan", "kepala", "lengan"}) do
+        for _, key in ipairs(sideKeys(hrp, origin)) do
             local pt = firstPart(char, PART_SETS[key])
             if pt and (not origin or rayClear(origin, pt.Position)) then return pt, key end
         end
@@ -4332,6 +4343,10 @@ do
     end
     -- true kalau part masuk area bidik; angka kedua = jarak ke tengah (px atau derajat), dipakai buat milih yang paling dekat
     local function inAim(cam, part, c)
+        if S.sa.free then
+            -- semua arah: ga perlu ada di layar/pandangan, yang paling dekat dipilih
+            return true, (part.Position - cam.CFrame.Position).Magnitude
+        end
         if S.sa.angleMode then
             local dir = part.Position - cam.CFrame.Position
             if dir.Magnitude < 0.1 then return true, 0 end
@@ -4556,7 +4571,6 @@ do
         end
         if not (trPart and trPart.Parent) then tracer.Visible = false return end
         local ev = cam:WorldToViewportPoint(trPart.Position)
-        if ev.Z <= 0 then tracer.Visible = false return end
         local a
         if trSrc and trSrc.Parent then
             local sp = instPos(trSrc)
@@ -4566,7 +4580,17 @@ do
             end
         end
         a = a or Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y)
-        local b = Vector2.new(ev.X, ev.Y)
+        local b
+        if ev.Z <= 0 then
+            -- target di belakang kamera: garis nunjuk ke arahnya sampai dekat tepi layar
+            local rel = cam.CFrame:PointToObjectSpace(trPart.Position)
+            local v2 = Vector2.new(rel.X, -rel.Y)
+            if v2.Magnitude < 1e-3 then v2 = Vector2.new(0, 1) end
+            local vs = cam.ViewportSize
+            b = vs / 2 + v2.Unit * (math.min(vs.X, vs.Y) * 0.42)
+        else
+            b = Vector2.new(ev.X, ev.Y)
+        end
         local d = b - a
         local len = d.Magnitude
         if len < 2 then tracer.Visible = false return end
