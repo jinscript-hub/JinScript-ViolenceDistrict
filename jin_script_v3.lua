@@ -446,7 +446,7 @@ pvis, ovis, selfBB = {}, {}, {}
 -- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png),
 -- diunduh dari GitHub kalau belum ada, atau isi S.box.itemIds["parrying_dagger"] = "rbxassetid://...". Cadangan terakhir: Tool.TextureId, lalu kotak ungu bertuliskan nama item.
 -- Semua di S.box (tanpa local baru: batas 200 local per chunk).
-S.box = {style = "Highlight", thick = 2, cd = 60, icons = {}, itemIds = {}, dl = {}, styles = {"Highlight", "Corner + Item"}}
+S.box = {style = "Highlight", thick = 2, icons = {}, itemIds = {}, dl = {}, styles = {"Highlight", "Corner + Item"}}
 function S.box.ensureGui()
     local B = S.box
     if B.gui and B.gui.Parent then return B.gui end
@@ -523,16 +523,14 @@ function S.box.make()
     ph.Visible = false
     ph.ZIndex = 2
     ph.Parent = iconF
-    local cdL = Instance.new("TextLabel")
-    cdL.Size = UDim2.fromScale(1, 1)
-    cdL.BackgroundTransparency = 1
-    cdL.Font = Enum.Font.GothamBold
-    cdL.TextColor3 = Color3.new(1, 1, 1)
-    cdL.TextStrokeTransparency = 0.2
-    cdL.TextScaled = true
-    cdL.Text = ""
-    cdL.ZIndex = 4
-    cdL.Parent = iconF
+    local shade = Instance.new("Frame") -- cooldown: ikon digelapin (tanpa angka)
+    shade.Size = UDim2.fromScale(1, 1)
+    shade.BackgroundColor3 = Color3.new(0, 0, 0)
+    shade.BackgroundTransparency = 0.4
+    shade.BorderSizePixel = 0
+    shade.Visible = false
+    shade.ZIndex = 4
+    shade.Parent = iconF
     local distL = Instance.new("TextLabel")
     distL.AutomaticSize = Enum.AutomaticSize.X
     distL.BackgroundTransparency = 1
@@ -545,7 +543,7 @@ function S.box.make()
     distL.LayoutOrder = 2
     distL.Visible = false
     distL.Parent = row
-    o.nameL, o.row, o.iconF, o.img, o.ph, o.cdL, o.distL = nameL, row, iconF, img, ph, cdL, distL
+    o.nameL, o.row, o.iconF, o.img, o.ph, o.shade, o.distL = nameL, row, iconF, img, ph, shade, distL
     root.Parent = S.box.ensureGui()
     return o
 end
@@ -556,7 +554,6 @@ function S.box.render()
     if not cam then return end
     local corner = B.style == "Corner + Item"
     local vp = cam.ViewportSize
-    local now = os.clock()
     local th = B.thick
     local k = (S.textSize or 13) / 13
     for _, v in pairs(pvis) do
@@ -565,29 +562,32 @@ function S.box.render()
             local vis = false
             local hrp, ch = v.hrp, v.char
             if corner and o.on and hrp and hrp.Parent and ch and ch.Parent then
-                -- tinggi badan + selisih pusat bounding box ke HRP, di-refresh 0.5 dtk (bukan tiap frame)
-                if not o.t or now - o.t > 0.5 then
-                    o.t = now
-                    local ok, cf, size = pcall(function() return ch:GetBoundingBox() end)
-                    if ok and cf and size then
-                        o.h = math.clamp(size.Y, 4, 9)
-                        o.dy = cf.Position.Y - hrp.Position.Y
-                    end
+                -- tinggi badan dari konstanta (HipHeight + setengah HRP), BUKAN GetBoundingBox: bbox ikut animasi/tool jadi box geter dan geser
+                if o.hrp ~= hrp then
+                    o.hrp = hrp
+                    local hum = ch:FindFirstChildOfClass("Humanoid")
+                    o.bot = (hum and hum.HipHeight or 2) + hrp.Size.Y / 2 -- HRP -> telapak kaki
+                    o.top = o.bot * 0.92 -- HRP -> puncak kepala
                 end
                 local p = hrp.Position
-                local cy = p.Y + (o.dy or 0)
-                local half = (o.h or 5.5) / 2
-                local top = cam:WorldToViewportPoint(Vector3.new(p.X, cy + half, p.Z))
-                local bot = cam:WorldToViewportPoint(Vector3.new(p.X, cy - half, p.Z))
+                local top = cam:WorldToViewportPoint(Vector3.new(p.X, p.Y + o.top, p.Z))
+                local bot = cam:WorldToViewportPoint(Vector3.new(p.X, p.Y - o.bot, p.Z))
                 local H = bot.Y - top.Y
-                local W = H * 0.5
+                local W = H * 0.45
                 local cx = (top.X + bot.X) / 2
                 if top.Z > 0.5 and bot.Z > 0.5 and H > 6 and cx + W > -60 and cx - W < vp.X + 60 and bot.Y > -60 and top.Y < vp.Y + 60 then
                     vis = true
                     local w, h = math.floor(W + 0.5), math.floor(H + 0.5)
-                    o.root.Position = UDim2.fromOffset(math.floor(cx - W / 2 + 0.5), math.floor(top.Y + 0.5))
-                    o.root.Size = UDim2.fromOffset(w, h)
-                    local arm = math.max(math.floor(w * 0.32 + 0.5), 4)
+                    local px, py = math.floor(cx - W / 2 + 0.5), math.floor(top.Y + 0.5)
+                    if o.px ~= px or o.py ~= py then
+                        o.px, o.py = px, py
+                        o.root.Position = UDim2.fromOffset(px, py)
+                    end
+                    if o.w ~= w or o.h ~= h then
+                        o.w, o.h = w, h
+                        o.root.Size = UDim2.fromOffset(w, h)
+                    end
+                    local arm = math.max(math.floor(w * 0.32 + 0.5), 3)
                     if o.arm ~= arm or o.th ~= th then
                         o.arm, o.th = arm, th
                         for _, sg in ipairs(o.segs) do
@@ -595,10 +595,10 @@ function S.box.render()
                         end
                     end
                     -- ukuran info proporsional ke tinggi box (referensi: ikon ~13% tinggi, nama ~7%), diklem biar kebaca dari jauh
-                    local isz = math.clamp(math.floor(h * 0.13 + 0.5), 22, 48)
-                    local ns = math.clamp(math.floor(h * 0.07 * k + 0.5), 11, 26)
-                    local ds = math.clamp(math.floor(isz * 0.42 * k + 0.5), 10, 22)
-                    local gap = math.clamp(math.floor(h * 0.03 + 0.5), 3, 8)
+                    local isz = math.clamp(math.floor(h * 0.13 + 0.5), 8, 44)
+                    local ns = math.clamp(math.floor(h * 0.07 * k + 0.5), 9, 24)
+                    local ds = math.clamp(math.floor(h * 0.055 * k + 0.5), 8, 18)
+                    local gap = math.clamp(math.floor(h * 0.03 + 0.5), 2, 8)
                     if o.isz ~= isz or o.ns ~= ns or o.ds ~= ds or o.gap ~= gap then
                         o.isz, o.ns, o.ds, o.gap = isz, ns, ds, gap
                         local pad = math.max(1, math.floor(isz * 0.05 + 0.5))
@@ -747,17 +747,9 @@ function S.box.apply(v, c, hrp, hum, now)
     if o.ph.Visible ~= phShow then o.ph.Visible = phShow end
     local phTxt = phShow and item or ""
     if o.phT ~= phTxt then o.phT = phTxt o.ph.Text = phTxt end
-    -- cooldown: ParrySpent = bukan siap pakai; hitung mundur cuma ESTIMASI (slider), atribut yang nentuin kapan siap lagi
-    local spent = v.char:GetAttribute("ParrySpent") and true or false
-    if spent then v.spentAt = v.spentAt or now else v.spentAt = nil end
-    local cdTxt, dim = "", 0
-    if key == "parrying_dagger" and spent then
-        local rem = B.cd - (now - v.spentAt)
-        cdTxt = rem > 0 and tostring(math.ceil(rem)) or "CD"
-        dim = 0.55
-    end
-    if o.cdT ~= cdTxt then o.cdT = cdTxt o.cdL.Text = cdTxt end
-    if o.dim ~= dim then o.dim = dim o.img.ImageTransparency = dim end
+    -- cooldown: atribut ParrySpent = dagger belum siap -> ikon digelapin (tanpa angka)
+    local cd = key == "parrying_dagger" and v.char:GetAttribute("ParrySpent") and true or false
+    if o.shade.Visible ~= cd then o.shade.Visible = cd end
     local dtx = v.infoDist and ("[" .. v.infoDist .. "M]") or ""
     if o.dtx ~= dtx then o.dtx = dtx o.distL.Text = dtx o.distL.Visible = dtx ~= "" end
     local rowOn = hasItem or dtx ~= ""
@@ -2655,7 +2647,6 @@ do
     S.box.g = sD:Group("Gaya ESP", 7)
     S.box.g:Dropdown("ESP_Style", "Gaya ESP (player)", S.box.styles, "Highlight", function(v) S.box.style = v end)
     S.box.g:Slider("ESP_BoxThick", "Tebal garis corner", 1, 4, 2, 1, function(v) S.box.thick = v end)
-    S.box.g:Slider("ESP_DaggerCD", "Estimasi cooldown dagger", 5, 120, 60, 5, function(v) S.box.cd = v end, "dtk")
     S.box.g:Button("Muat ulang ikon item", function() S.box.icons, S.box.dl, S.box.manifest = {}, {}, nil notify("Ikon item dimuat ulang") end)
     S.box.g:Button("Dump atribut player + item (debug)", function() S.box.dump() end)
     S.box.g:Label("Dua gaya: Highlight (siluet) atau Corner + Item (corner box, nama di atas, ikon item + jarak di bawah). Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
@@ -8117,9 +8108,10 @@ task.spawn(function()
     end
 end)
 local arLast, arBase, arRatio
+pcall(function() RS:UnbindFromRenderStep("JinBoxESP") end)
+RS:BindToRenderStep("JinBoxESP", Enum.RenderPriority.Last.Value, function() pcall(S.box.render) end) -- setelah kamera + semua RenderStepped, biar proyeksi ga telat 1 frame (sumber geter)
 track(RS.RenderStepped:Connect(function(dt)
     pcall(updateCone)
-    pcall(S.box.render)
     fpsAcc, fpsN = fpsAcc + dt, fpsN + 1
     local c = workspace.CurrentCamera
     if c and S.fov.on then
@@ -8151,6 +8143,7 @@ end))
 function cleanup()
     if not running then return end
     running = false
+    pcall(function() RS:UnbindFromRenderStep("JinBoxESP") end)
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     scUnbind()
     pcall(function() if S.saRestore then S.saRestore() end end)
