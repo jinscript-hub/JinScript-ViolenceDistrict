@@ -442,7 +442,7 @@ pvis, ovis, selfBB = {}, {}, {}
 -- Box = BillboardGui berukuran stud (ngikutin bounding box karakter, selalu hadap kamera, AlwaysOnTop), bukan Drawing API,
 -- jadi jalan di executor tanpa Drawing. Ukuran stud lewat Size scale BELUM dicek di game. Semua di S.box (tanpa local baru: batas 200 local per chunk).
 -- "Corner + Item" = gaya referensi: corner box tipis, nama di atas (warna kategori), ikon item yang lagi dipegang + [jarak] di bawah.
--- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png)
+-- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png), diunduh dari GitHub kalau belum ada
 -- atau isi S.box.itemIds["parrying_dagger"] = "rbxassetid://..." . Ikon ga ketemu -> tampil nama item sebagai teks.
 S.box = {style = "Highlight", thick = 2, fill = false, hp = false, cd = 60, icons = {}, itemIds = {}, dl = {},
     styles = {"Highlight", "Box", "Corner box", "Highlight + Box", "Corner + Item"}}
@@ -560,7 +560,8 @@ function S.box.make(part)
     bb.Parent = espFolder
     return o
 end
--- item yang lagi dipegang: atribut EquippedItem (player, lalu karakter), cadangan Tool di karakter. Item di tas player lain ga kelihatan dari sini.
+-- item yang dibawa: atribut EquippedItem di Player (terbukti dari dump 2026-12-05: "Parrying Dagger", "Riot Shield", "Twist of Fate"); cadangan: atribut karakter, lalu Tool.
+-- Nama item di game: Adrenaline Shot, Bandage, Flashlight, Holy Water, Monkey Paw, Motion Tracker, Parrying Dagger, Riot Shield, Shadow Clone, Twist of Fate, WaxBound Candle.
 function S.box.itemOf(plr, ch)
     local it = plr and plr:GetAttribute("EquippedItem")
     if type(it) ~= "string" or it == "" then it = ch:GetAttribute("EquippedItem") end
@@ -2640,7 +2641,7 @@ do
     S.box.g:Slider("ESP_DaggerCD", "Estimasi cooldown dagger", 5, 120, 60, 5, function(v) S.box.cd = v end, "dtk")
     S.box.g:Button("Muat ulang ikon item", function() S.box.icons, S.box.dl, S.box.manifest = {}, {}, nil notify("Ikon item dimuat ulang") end)
     S.box.g:Button("Dump atribut player + item (debug)", function() S.box.dump() end)
-    S.box.g:Label("Gaya \"Corner + Item\": nama di atas, ikon item + jarak di bawah. Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
+    S.box.g:Label("Gaya \"Corner + Item\": nama di atas, ikon item yang dibawa + jarak di bawah. Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
     local cLbl = sD:Group("Label", 1)
     cLbl:Toggle("ESP_Names", "Nama", true, function(v) S.names = v end)
     cLbl:Toggle("ESP_Dist", "Jarak ke player", true, function(v) S.dist = v end)
@@ -6534,7 +6535,7 @@ xpcall(function()
     -- Dasar: Hidden lock (log recon 2026-12-03) nunjukin arah dash ngikutin yaw KAMERA, jadi di sini kamera diputar ke survivor
     -- sebentar pas tombol serang ditekan. BELUM terbukti basic attack tiap killer juga baca yaw kamera (belum ada log basic attack);
     -- nyalain "Catat log aimlock" buat ngumpulin datanya (jin_hub/jin_log/killer_aimlock_log.txt).
-    -- Deteksi serang: klik kiri (PC) atau tombol "*-mob" bernama attack/atk (HP). Tombol serang lain (mis. keyboard) BELUM dikenali.
+    -- Deteksi serang: tombol serang dari keybind game (kb_basicattack / pad_basicattack) atau tombol "*-mob" bernama attack/atk (HP; layout HP game punya tombol "attack").
     -- Semua state di KE.ba (tanpa local baru).
     KE.ba = {on = false, range = 25, cone = 160, hold = 0.45, log = false, untilT = 0, startT = 0, target = nil, bound = false, src = nil, bind = "JinBasicLock", n = 0}
 
@@ -6638,9 +6639,20 @@ xpcall(function()
     end
 
     -- PC: klik kiri (diabaikan kalau klik kena UI / lagi ngetik)
+    -- tombol serang dibaca dari keybind game: atribut Player kb_basicattack (default MouseButton1) / pad_basicattack (gamepad), terbukti ada di dump 2026-12-05
     track(game:GetService("UserInputService").InputBegan:Connect(function(i, gp)
         if gp then return end
-        if i.UserInputType == Enum.UserInputType.MouseButton1 then KE.ba.start("mouse1") end
+        local t = i.UserInputType
+        local kb, pad = lp:GetAttribute("kb_basicattack"), lp:GetAttribute("pad_basicattack")
+        local hit
+        if t == Enum.UserInputType.Keyboard then
+            hit = type(kb) == "string" and i.KeyCode.Name == kb
+        elseif t.Name:find("Gamepad", 1, true) then
+            hit = type(pad) == "string" and i.KeyCode.Name == pad
+        else
+            hit = (type(kb) == "string" and t.Name == kb) or (type(kb) ~= "string" and t == Enum.UserInputType.MouseButton1)
+        end
+        if hit then KE.ba.start("input:" .. (t == Enum.UserInputType.Keyboard and i.KeyCode.Name or t.Name)) end
     end))
     -- HP: tombol serang di GUI "*-mob" (nama mengandung attack / atk)
     task.spawn(function()
