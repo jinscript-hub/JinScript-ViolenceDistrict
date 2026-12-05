@@ -438,6 +438,311 @@ espFolder = Instance.new("Folder")
 espFolder.Name = "JinESP"
 attach(espFolder)
 pvis, ovis, selfBB = {}, {}, {}
+-- ===== Gaya ESP player: Highlight (bawaan) / Box / Corner box / Highlight + Box =====
+-- Box = BillboardGui berukuran stud (ngikutin bounding box karakter, selalu hadap kamera, AlwaysOnTop), bukan Drawing API,
+-- jadi jalan di executor tanpa Drawing. Ukuran stud lewat Size scale BELUM dicek di game. Semua di S.box (tanpa local baru: batas 200 local per chunk).
+-- "Corner + Item" = gaya referensi: corner box tipis, nama di atas (warna kategori), ikon item yang lagi dipegang + [jarak] di bawah.
+-- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png)
+-- atau isi S.box.itemIds["parrying_dagger"] = "rbxassetid://..." . Ikon ga ketemu -> tampil nama item sebagai teks.
+S.box = {style = "Highlight", thick = 2, fill = false, hp = false, cd = 60, icons = {}, itemIds = {}, dl = {},
+    styles = {"Highlight", "Box", "Corner box", "Highlight + Box", "Corner + Item"}}
+function S.box.make(part)
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.fromScale(4.4, 6.2)
+    bb.AlwaysOnTop = true
+    bb.LightInfluence = 0
+    bb.Adornee = part
+    local o = {bb = bb, segs = {}}
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.fromScale(1, 1)
+    fill.BackgroundTransparency = 1
+    fill.BorderSizePixel = 0
+    fill.Parent = bb
+    local stroke = Instance.new("UIStroke")
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = fill
+    local cf = Instance.new("Frame") -- wadah 8 garis sudut
+    cf.Size = UDim2.fromScale(1, 1)
+    cf.BackgroundTransparency = 1
+    cf.BorderSizePixel = 0
+    cf.Visible = false
+    cf.Parent = bb
+    for ix = 0, 1 do
+        for iy = 0, 1 do
+            for _, horiz in ipairs({true, false}) do
+                local f = Instance.new("Frame")
+                f.AnchorPoint = Vector2.new(ix, iy)
+                f.Position = UDim2.fromScale(ix, iy)
+                f.BorderSizePixel = 0
+                local rc = Instance.new("UICorner")
+                rc.CornerRadius = UDim.new(1, 0)
+                rc.Parent = f
+                f.Parent = cf
+                o.segs[#o.segs + 1] = {f = f, h = horiz}
+            end
+        end
+    end
+    local hpBg = Instance.new("Frame")
+    hpBg.AnchorPoint = Vector2.new(1, 0)
+    hpBg.Position = UDim2.new(0, -5, 0, 0)
+    hpBg.Size = UDim2.new(0, 3, 1, 0)
+    hpBg.BackgroundColor3 = Color3.new(0, 0, 0)
+    hpBg.BackgroundTransparency = 0.35
+    hpBg.BorderSizePixel = 0
+    hpBg.Visible = false
+    hpBg.Parent = bb
+    local hpFill = Instance.new("Frame")
+    hpFill.AnchorPoint = Vector2.new(0, 1)
+    hpFill.Position = UDim2.fromScale(0, 1)
+    hpFill.Size = UDim2.fromScale(1, 1)
+    hpFill.BorderSizePixel = 0
+    hpFill.Parent = hpBg
+    -- panel info: nama di atas box; ikon item (+ teks cooldown) / nama item + [jarak] di bawah box
+    local nameL = Instance.new("TextLabel")
+    nameL.AnchorPoint = Vector2.new(0.5, 1)
+    nameL.Position = UDim2.new(0.5, 0, 0, -3)
+    nameL.Size = UDim2.new(4, 0, 0, 24)
+    nameL.BackgroundTransparency = 1
+    nameL.Font = Enum.Font.GothamMedium
+    nameL.TextSize = 16
+    nameL.TextStrokeTransparency = 0.35
+    nameL.Visible = false
+    nameL.Parent = bb
+    local row = Instance.new("Frame")
+    row.AnchorPoint = Vector2.new(0.5, 0)
+    row.Position = UDim2.new(0.5, 0, 1, 3)
+    row.Size = UDim2.new(4, 0, 0, 30)
+    row.BackgroundTransparency = 1
+    row.BorderSizePixel = 0
+    row.Visible = false
+    row.Parent = bb
+    local lay = Instance.new("UIListLayout")
+    lay.FillDirection = Enum.FillDirection.Horizontal
+    lay.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    lay.VerticalAlignment = Enum.VerticalAlignment.Center
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    lay.Padding = UDim.new(0, 6)
+    lay.Parent = row
+    local icon = Instance.new("ImageLabel")
+    icon.Size = UDim2.fromOffset(28, 28)
+    icon.BackgroundTransparency = 1
+    icon.BorderSizePixel = 0
+    icon.LayoutOrder = 1
+    icon.Visible = false
+    icon.Parent = row
+    local cdL = Instance.new("TextLabel")
+    cdL.Size = UDim2.fromScale(1, 1)
+    cdL.BackgroundTransparency = 1
+    cdL.Font = Enum.Font.GothamBold
+    cdL.TextSize = 11
+    cdL.TextColor3 = Color3.new(1, 1, 1)
+    cdL.TextStrokeTransparency = 0.2
+    cdL.Text = ""
+    cdL.ZIndex = 2
+    cdL.Parent = icon
+    local function rowText(order, size)
+        local t = Instance.new("TextLabel")
+        t.AutomaticSize = Enum.AutomaticSize.X
+        t.Size = UDim2.fromOffset(0, 28)
+        t.BackgroundTransparency = 1
+        t.Font = Enum.Font.GothamMedium
+        t.TextSize = size
+        t.TextColor3 = Color3.fromRGB(205, 205, 205)
+        t.TextStrokeTransparency = 0.35
+        t.LayoutOrder = order
+        t.Visible = false
+        t.Parent = row
+        return t
+    end
+    local itemL, distL = rowText(2, 12), rowText(3, 14)
+    o.fill, o.stroke, o.cf, o.hpBg, o.hpFill = fill, stroke, cf, hpBg, hpFill
+    o.nameL, o.row, o.icon, o.cdL, o.itemL, o.distL = nameL, row, icon, cdL, itemL, distL
+    bb.Parent = espFolder
+    return o
+end
+-- item yang lagi dipegang: atribut EquippedItem (player, lalu karakter), cadangan Tool di karakter. Item di tas player lain ga kelihatan dari sini.
+function S.box.itemOf(plr, ch)
+    local it = plr and plr:GetAttribute("EquippedItem")
+    if type(it) ~= "string" or it == "" then it = ch:GetAttribute("EquippedItem") end
+    if type(it) ~= "string" or it == "" then
+        local t = ch:FindFirstChildOfClass("Tool")
+        it = t and t.Name or nil
+    end
+    return (type(it) == "string" and it ~= "") and it or nil
+end
+function S.box.iconFor(key) -- key = nama item ternormalisasi; hasil di-cache (false = ga ada; "Muat ulang ikon" buat cek lagi)
+    local B = S.box
+    local c = B.icons[key]
+    if c ~= nil then return c or nil end
+    B.icons[key] = false
+    local id = B.itemIds[key]
+    if type(id) == "string" and id ~= "" then B.icons[key] = id return id end
+    if getcustomasset and isfile then
+        local fp = JH.find("icon", "item_" .. key .. ".png")
+        if fp then
+            local ok, a = pcall(getcustomasset, fp)
+            if ok and a and a ~= "" then B.icons[key] = a return a end
+        end
+    end
+    B.fetch(key) -- ga ada di folder lokal: coba unduh dari GitHub (di thread terpisah, sekali per item per sesi)
+    return nil
+end
+-- unduh ikon dari LINKS.AssetBase: pakai items.json (peta nama item -> nama file) kalau ada, kalau ga item_<nama>.png.
+-- Disimpan ke jin_hub/jin_icon/item_<nama>.png biar sesi berikutnya langsung dari disk.
+function S.box.fetch(key)
+    local B = S.box
+    if B.dl[key] or not (writefile and getcustomasset and LINKS.AssetBase ~= "") then return end
+    B.dl[key] = true
+    task.spawn(function()
+        if B.manifest == nil then
+            B.manifest = "loading"
+            local m
+            local okR, raw = pcall(function() return game:HttpGet(LINKS.AssetBase .. "items.json") end)
+            if okR and type(raw) == "string" then
+                local okJ, tbl = pcall(function() return HttpService:JSONDecode(raw) end)
+                if okJ and type(tbl) == "table" then
+                    m = {}
+                    for k, f in pairs(tbl) do
+                        if type(k) == "string" and type(f) == "string" then m[(k:lower():gsub("[^%w]+", "_"))] = f end
+                    end
+                end
+            end
+            B.manifest = m or false
+        else
+            local t0 = os.clock()
+            while B.manifest == "loading" and os.clock() - t0 < 10 do task.wait(0.1) end
+        end
+        local man = type(B.manifest) == "table" and B.manifest or nil
+        local file = (man and man[key]) or ("item_" .. key .. ".png")
+        local okG, data = pcall(function() return game:HttpGet(LINKS.AssetBase .. file) end)
+        if okG and type(data) == "string" and #data > 100 and data:sub(2, 4) == "PNG" then
+            pcall(writefile, JH.dir("icon") .. "item_" .. key .. ".png", data)
+            B.icons[key] = nil -- cek ulang: sekarang ada file lokal
+        end
+    end)
+end
+function S.box.dump() -- debug: simpan atribut tiap player + tool-nya buat nyari nama item / atribut cooldown
+    local out = {os.date("%H:%M:%S") .. " === dump atribut ==="}
+    local function at(inst)
+        local t = {}
+        for k, v in pairs(inst:GetAttributes()) do t[#t + 1] = k .. "=" .. tostring(v) end
+        table.sort(t)
+        return table.concat(t, ", ")
+    end
+    for _, pl in ipairs(Players:GetPlayers()) do
+        out[#out + 1] = pl.Name .. " | role " .. tostring(roleOf(pl))
+        out[#out + 1] = "  player: " .. at(pl)
+        local ch = pl.Character
+        if ch then
+            out[#out + 1] = "  char: " .. at(ch)
+            for _, t in ipairs(ch:GetChildren()) do
+                if t:IsA("Tool") then out[#out + 1] = "  tool " .. t.Name .. ": " .. at(t) end
+            end
+        end
+    end
+    local ok = appendfile and pcall(appendfile, JH.dir("log") .. "esp_attr_dump.txt", table.concat(out, "\n") .. "\n")
+    notify(ok and "Atribut disimpan: jin_log/esp_attr_dump.txt" or "Dump gagal (executor ga punya appendfile)")
+end
+function S.box.apply(v, c, hrp, hum, now)
+    local B = S.box
+    local st = B.style
+    local useHL = st == "Highlight" or st == "Highlight + Box"
+    if v.hl.Enabled ~= useHL then v.hl.Enabled = useHL end
+    local o = v.box
+    if st == "Highlight" then
+        if o and o.bb.Enabled then o.bb.Enabled = false end
+        return
+    end
+    if not o or not o.bb.Parent or o.bb.Adornee ~= hrp then
+        if o then pcall(o.bb.Destroy, o.bb) end
+        o = B.make(hrp)
+        v.box = o
+    end
+    if not o.bb.Enabled then o.bb.Enabled = true end
+    -- ukuran + posisi dari bounding box karakter, di-refresh ~1.5 dtk (bukan tiap frame)
+    if not o.t or now - o.t > 1.5 then
+        o.t = now
+        local ok, cf, size = pcall(function() return v.char:GetBoundingBox() end)
+        if ok and cf and size then
+            o.bb.Size = UDim2.fromScale(math.clamp(math.max(size.X, size.Z) + 0.6, 3, 10), math.clamp(size.Y + 0.5, 4.5, 14))
+            o.bb.StudsOffsetWorldSpace = cf.Position - hrp.Position
+        end
+    end
+    local corner = st == "Corner box" or st == "Corner + Item"
+    if o.corner ~= corner then
+        o.corner = corner
+        o.stroke.Enabled = not corner
+        o.cf.Visible = corner
+    end
+    local th = B.thick
+    if o.th ~= th then
+        o.th = th
+        o.stroke.Thickness = th
+        for _, sg in ipairs(o.segs) do
+            sg.f.Size = sg.h and UDim2.new(0.32, 0, 0, th) or UDim2.new(0, th, 0.16, 0)
+        end
+    end
+    if o.col ~= c then
+        o.col = c
+        o.stroke.Color = c
+        o.fill.BackgroundColor3 = c
+        for _, sg in ipairs(o.segs) do sg.f.BackgroundColor3 = c end
+    end
+    local ft = B.fill and 0.82 or 1
+    if o.ft ~= ft then
+        o.ft = ft
+        o.fill.BackgroundTransparency = ft
+    end
+    -- panel info (cuma gaya "Corner + Item")
+    local info = st == "Corner + Item"
+    if o.info ~= info then
+        o.info = info
+        o.nameL.Visible = info
+        o.row.Visible = info
+    end
+    if info then
+        local nm = (v.infoShowName and v.infoName) or ""
+        if o.nm ~= nm then o.nm = nm o.nameL.Text = nm end
+        if o.ncol ~= c then o.ncol = c o.nameL.TextColor3 = c end
+        local ts = (v.infoTs or 13) + 3
+        if o.nts ~= ts then o.nts = ts o.nameL.TextSize = ts end
+        local item = B.itemOf(v.plr, v.char)
+        local key = item and (item:lower():gsub("[^%w]+", "_")) or nil
+        local spent = v.char:GetAttribute("ParrySpent") and true or false
+        if spent then v.spentAt = v.spentAt or now else v.spentAt = nil end
+        local isDagger = key == "parrying_dagger"
+        local img = key and B.iconFor(key) or nil
+        local showIcon = img ~= nil
+        if o.icon.Visible ~= showIcon then o.icon.Visible = showIcon end
+        if showIcon and o.img ~= img then o.img = img o.icon.Image = img end
+        local itemTxt = (item and not showIcon) and item or ""
+        if o.itTxt ~= itemTxt then o.itTxt = itemTxt o.itemL.Text = itemTxt o.itemL.Visible = itemTxt ~= "" end
+        -- cooldown: ParrySpent = bukan siap pakai; hitung mundur cuma ESTIMASI (slider), atribut yang nentuin kapan siap lagi
+        local cdTxt, dim = "", 0
+        if isDagger and spent then
+            local rem = B.cd - (now - v.spentAt)
+            cdTxt = rem > 0 and ("CD " .. math.ceil(rem)) or "CD"
+            dim = 0.55
+        end
+        if o.cdT ~= cdTxt then o.cdT = cdTxt o.cdL.Text = cdTxt end
+        if o.dim ~= dim then o.dim = dim o.icon.ImageTransparency = dim end
+        if isDagger and spent and not showIcon and o.itemL.Visible then
+            o.itemL.Text = item .. " (" .. cdTxt .. ")"
+        end
+        local dtx = v.infoDist and ("[" .. v.infoDist .. "M]") or ""
+        if o.dtx ~= dtx then o.dtx = dtx o.distL.Text = dtx o.distL.Visible = dtx ~= "" end
+    end
+    local showHP = (B.hp and hum and hum.MaxHealth > 0) and true or false
+    if o.hpBg.Visible ~= showHP then o.hpBg.Visible = showHP end
+    if showHP then
+        local r = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+        if not o.hpR or math.abs(o.hpR - r) > 0.01 then
+            o.hpR = r
+            o.hpFill.Size = UDim2.fromScale(1, r)
+            o.hpFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 255, 110), r)
+        end
+    end
+end
 local svC = setmetatable({}, {__mode = "k"})
 local function makeBB(part, offsetY, h)
     local bb = Instance.new("BillboardGui")
@@ -470,6 +775,7 @@ function destroyPlayerVis(plr)
         pvis[plr] = nil
         if v.hl then pcall(v.hl.Destroy, v.hl) end
         if v.nameBB then pcall(v.nameBB.Destroy, v.nameBB) end
+        if v.box then pcall(v.box.bb.Destroy, v.box.bb) end
     end
 end
 function destroyObj(inst)
@@ -714,7 +1020,12 @@ function update()
                 end
                 if S.dist and dist then txt = txt .. (txt ~= "" and " " or "") .. distTxt(dist) end
                 if dist and dist > textMax then txt = "" end
+                local refStyle = S.box.style == "Corner + Item"
+                if refStyle then txt = "" end -- gaya referensi punya panel nama/jarak sendiri
                 setLabel(v.nameBB, v.nameLbl, txt, ESP_WHITE, ts)
+                v.plr, v.infoName, v.infoShowName, v.infoTs = plr, plr.DisplayName, S.names, ts
+                v.infoDist = (S.dist and dist and dist <= textMax) and dist or nil
+                S.box.apply(v, c, hrp, hum, now)
             else
                 destroyPlayerVis(plr)
             end
@@ -2321,6 +2632,15 @@ do
     cChase:Slider("ESP_ChaseDist", "Jarak chase (0 = off)", 0, 120, 40, 5, function(v) S.chaseDist = v end, "m")
     local cRange = sW:Group("Jarak", 2)
     cRange:Slider("ESP_MaxDist", "Jarak max objek (0 = bebas)", 0, 3000, 600, 50, function(v) S.maxDist = v end, "m")
+    S.box.g = sD:Group("Gaya ESP", 7)
+    S.box.g:Dropdown("ESP_Style", "Gaya ESP (player)", S.box.styles, "Highlight", function(v) S.box.style = v end)
+    S.box.g:Slider("ESP_BoxThick", "Tebal garis box", 1, 4, 2, 1, function(v) S.box.thick = v end)
+    S.box.g:Toggle("ESP_BoxFill", "Isi box (transparan)", false, function(v) S.box.fill = v end)
+    S.box.g:Toggle("ESP_BoxHP", "Bar darah di samping box", false, function(v) S.box.hp = v end)
+    S.box.g:Slider("ESP_DaggerCD", "Estimasi cooldown dagger", 5, 120, 60, 5, function(v) S.box.cd = v end, "dtk")
+    S.box.g:Button("Muat ulang ikon item", function() S.box.icons, S.box.dl, S.box.manifest = {}, {}, nil notify("Ikon item dimuat ulang") end)
+    S.box.g:Button("Dump atribut player + item (debug)", function() S.box.dump() end)
+    S.box.g:Label("Gaya \"Corner + Item\": nama di atas, ikon item + jarak di bawah. Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
     local cLbl = sD:Group("Label", 1)
     cLbl:Toggle("ESP_Names", "Nama", true, function(v) S.names = v end)
     cLbl:Toggle("ESP_Dist", "Jarak ke player", true, function(v) S.dist = v end)
