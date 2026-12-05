@@ -2103,7 +2103,7 @@ do
     local kV, kC, kI = tKill:Sub("Veil"), tKill:Sub("Combat"), tKill:Sub("Info")
     tKill.route = {
         ["Silent Veil (tombak)"] = kV, ["Veil lock"] = kV,
-        ["Killer extras"] = kC, ["Hidden lock (skill 1)"] = kC,
+        ["Killer extras"] = kC, ["Hidden lock (skill 1)"] = kC, ["Aimlock basic attack"] = kC,
         ["Prediksi killer berikutnya"] = kI, default = kC,
     }
     local mV, mP, mF = tMisc:Sub("View"), tMisc:Sub("Performa"), tMisc:Sub("Fun")
@@ -6210,6 +6210,150 @@ xpcall(function()
     -- toggle yang ngirim input ga ikut disimpan di config (selalu mati pas script dimuat)
     Reg["HL_Combo"] = nil
 
+    -- ===== Aimlock basic attack (semua killer) =====
+    -- Dasar: Hidden lock (log recon 2026-12-03) nunjukin arah dash ngikutin yaw KAMERA, jadi di sini kamera diputar ke survivor
+    -- sebentar pas tombol serang ditekan. BELUM terbukti basic attack tiap killer juga baca yaw kamera (belum ada log basic attack);
+    -- nyalain "Catat log aimlock" buat ngumpulin datanya (jin_hub/jin_log/killer_aimlock_log.txt).
+    -- Deteksi serang: klik kiri (PC) atau tombol "*-mob" bernama attack/atk (HP). Tombol serang lain (mis. keyboard) BELUM dikenali.
+    -- Semua state di KE.ba (tanpa local baru).
+    KE.ba = {on = false, range = 25, cone = 160, hold = 0.45, log = false, untilT = 0, startT = 0, target = nil, bound = false, src = nil, bind = "JinBasicLock", n = 0}
+
+    function KE.ba.flatDeg(a, b) -- sudut horizontal antara dua vektor, derajat
+        local fa, fb = Vector3.new(a.X, 0, a.Z), Vector3.new(b.X, 0, b.Z)
+        if fa.Magnitude < 0.01 or fb.Magnitude < 0.01 then return -1 end
+        return math.deg(math.acos(math.clamp(fa.Unit:Dot(fb.Unit), -1, 1)))
+    end
+
+    function KE.ba.logf(...)
+        local BA = KE.ba
+        if not (BA.log and appendfile) then return end
+        local p = table.pack(...)
+        for i = 1, p.n do p[i] = tostring(p[i]) end
+        pcall(function()
+            appendfile(JH.dir("log") .. "killer_aimlock_log.txt", os.date("%H:%M:%S") .. " | " .. table.concat(p, " | ", 1, p.n) .. "\n")
+        end)
+    end
+
+    -- target = survivor hidup, bukan killer/spectator/knocked, dalam jarak + sudut; dipilih yang paling dekat arah crosshair
+    function KE.ba.pick(origin, look)
+        local BA = KE.ba
+        local flat = Vector3.new(look.X, 0, look.Z)
+        if flat.Magnitude < 0.01 then return nil end
+        local half = BA.cone / 2
+        local best, bestAng, bestD
+        for _, pl in ipairs(Players:GetPlayers()) do
+            local hrp = hlSurvivorHrp(pl, origin, BA.range)
+            if hrp then
+                local d = hrp.Position - origin
+                local ang = KE.ba.flatDeg(look, d)
+                if ang < 0 then ang = 0 end
+                if ang <= half and (not bestAng or ang < bestAng - 3 or (math.abs(ang - bestAng) <= 3 and d.Magnitude < bestD)) then
+                    best, bestAng, bestD = pl, ang, d.Magnitude
+                end
+            end
+        end
+        return best, bestAng, bestD
+    end
+
+    function KE.ba.release()
+        local BA = KE.ba
+        BA.untilT, BA.target = 0, nil
+        if BA.bound then
+            BA.bound = false
+            pcall(function() RSreal:UnbindFromRenderStep(BA.bind) end)
+        end
+    end
+
+    -- jalan SESUDAH skrip kamera bawaan (Camera priority + 1), jadi yaw kita yang menang tiap frame; pitch tetap ikut kamu
+    function KE.ba.step()
+        local BA = KE.ba
+        local cam = workspace.CurrentCamera
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local tch = BA.target and BA.target.Character
+        local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
+        if not (running and BA.on and cam and hrp and thrp) or HL.bound or os.clock() >= BA.untilT then
+            if BA.log and cam and hrp and thrp and BA.startT > 0 then
+                KE.ba.logf("END", BA.src, "| sudut kamera->target", ("%.1f"):format(KE.ba.flatDeg(cam.CFrame.LookVector, thrp.Position - hrp.Position)),
+                    "| sudut badan->target", ("%.1f"):format(KE.ba.flatDeg(hrp.CFrame.LookVector, thrp.Position - hrp.Position)))
+            end
+            KE.ba.release()
+            return
+        end
+        local tpos = thrp.Position
+        local vel = thrp.AssemblyLinearVelocity
+        local dist = (tpos - hrp.Position).Magnitude
+        tpos = tpos + Vector3.new(vel.X, 0, vel.Z) * math.min(0.12, dist / 150)
+        local d = tpos - hrp.Position
+        local flat = Vector3.new(d.X, 0, d.Z)
+        if flat.Magnitude < 0.5 then return end
+        flat = flat.Unit
+        local look = cam.CFrame.LookVector
+        local py = look.Y
+        local h = math.sqrt(math.max(0, 1 - py * py))
+        local pos = cam.CFrame.Position
+        cam.CFrame = CFrame.new(pos, pos + Vector3.new(flat.X * h, py, flat.Z * h))
+    end
+
+    function KE.ba.start(src)
+        local BA = KE.ba
+        if not (BA.on and running) or HL.bound or S.lobby or roleOf(lp) ~= "killer" then return end
+        local cam = workspace.CurrentCamera
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not (cam and hrp and hum and hum.Health > 0) then return end
+        KE.ba.release()
+        local pl, ang, dist = KE.ba.pick(hrp.Position, cam.CFrame.LookVector)
+        if not pl then return end
+        local now = os.clock()
+        BA.target, BA.startT, BA.untilT, BA.src = pl, now, now + BA.hold, src
+        BA.bound = true
+        pcall(function() RSreal:BindToRenderStep(BA.bind, Enum.RenderPriority.Camera.Value + 1, KE.ba.step) end)
+        if BA.log then
+            local kn = ch:GetAttribute("MorphedKiller") or ch:GetAttribute("SelectedKiller") or lp:GetAttribute("SelectedKiller") or "?"
+            KE.ba.logf("START", src, "| killer", kn, "| target", pl.Name, "| jarak", ("%.1f"):format(dist or -1), "| sudut dari crosshair", ("%.1f"):format(ang or -1),
+                "| badan->target", ("%.1f"):format(KE.ba.flatDeg(hrp.CFrame.LookVector, (pl.Character and pl.Character:FindFirstChild("HumanoidRootPart") and pl.Character.HumanoidRootPart.Position or hrp.Position) - hrp.Position)))
+        end
+    end
+
+    -- PC: klik kiri (diabaikan kalau klik kena UI / lagi ngetik)
+    track(game:GetService("UserInputService").InputBegan:Connect(function(i, gp)
+        if gp then return end
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then KE.ba.start("mouse1") end
+    end))
+    -- HP: tombol serang di GUI "*-mob" (nama mengandung attack / atk)
+    task.spawn(function()
+        local pg = lp:WaitForChild("PlayerGui", 15)
+        if not pg then return end
+        local hooked = setmetatable({}, {__mode = "k"})
+        local function hook(b)
+            if hooked[b] or not b:IsA("GuiButton") then return end
+            local g = b:FindFirstAncestorOfClass("ScreenGui")
+            if not (g and g.Name:lower():find("mob", 1, true)) then return end
+            local n = b.Name:lower()
+            if not (n:find("attack", 1, true) or n:find("atk", 1, true)) then return end
+            hooked[b] = true
+            track(b.InputBegan:Connect(function(i)
+                local t = i.UserInputType
+                if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then KE.ba.start("btn:" .. b.Name) end
+            end))
+        end
+        for _, d in ipairs(pg:GetDescendants()) do hook(d) end
+        track(pg.DescendantAdded:Connect(function(d) task.defer(hook, d) end))
+    end)
+
+    KE.ba.g = tKill:Group("Aimlock basic attack", 2)
+    KE.ba.g:Toggle("BA_On", "Aimlock basic attack (semua killer)", false, function(v)
+        KE.ba.on = v
+        if not v then KE.ba.release() end
+    end)
+    KE.ba.g:Slider("BA_Range", "Jarak cari target", 8, 60, 25, 1, function(v) KE.ba.range = v end, "m")
+    KE.ba.g:Slider("BA_Cone", "Sudut cari target", 40, 360, 160, 10, function(v) KE.ba.cone = v end, "der")
+    KE.ba.g:Slider("BA_Hold", "Durasi lock kamera", 0.15, 1.2, 0.45, 0.05, function(v) KE.ba.hold = v end, "dtk")
+    KE.ba.g:Toggle("BA_Log", "Catat log aimlock (debug)", false, function(v) KE.ba.log = v end)
+    KE.ba.g:Label("Pencet serang (klik kiri / tombol serang HP): kamera ngunci sebentar ke survivor paling dekat crosshair. Cuma aktif pas role kamu Killer.")
+
     S.keRestore = function()
         KE.stalk, KE.nsd = false, false
         stalkRelease()
@@ -6217,6 +6361,8 @@ xpcall(function()
         hlRelease()
         CB.on = false
         cbClear()
+        KE.ba.on = false
+        KE.ba.release()
     end
 end, function(e) warn("[jin] Killer Extras gagal dipasang: " .. tostring(e)) end)
 
