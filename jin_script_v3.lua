@@ -2754,6 +2754,105 @@ local cSC = tSurv:Group("Auto skill check", 1)
 cSC:Toggle("SC_Enabled", "Aktif (F6)", true, function(v) S.sc.enabled = v end)
 cSC:Dropdown("SC_Mode", "Mode", {"Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = (v == "Instant") and "Perfect" or v end) -- "Instant" dibuang (game: jarum lompat = generator meledak); config lama dipetakan ke Perfect
 cSC:Button("Dump skill check (debug)", function() S.sc.dump() end)
+function S.sc.dump() -- debug v2: cari script LOGIKA skill check (bukan cuma ikon tombol) + nilai properti jarum/goal/trap + remote yang namanya relevan
+    local out = {os.date("%H:%M:%S") .. " === dump skill check v2 ==="}
+    pcall(scBind) -- pastikan Check/Line/Goal/action terisi
+    local function at(inst)
+        local t = {}
+        for k, v in pairs(inst:GetAttributes()) do t[#t + 1] = k .. "=" .. tostring(v) end
+        table.sort(t)
+        return table.concat(t, ", ")
+    end
+    local function props(inst)
+        local t = {}
+        for _, p in ipairs({"Visible", "Rotation", "ImageTransparency", "Size", "Position", "Image"}) do
+            local ok, v = pcall(function() return inst[p] end)
+            if ok then t[#t + 1] = p .. "=" .. tostring(v) end
+        end
+        return table.concat(t, ", ")
+    end
+    local seen, nsrc = {}, 0
+    local function src(sc, why)
+        if seen[sc] or nsrc >= 10 then return end
+        seen[sc] = true
+        nsrc = nsrc + 1
+        out[#out + 1] = "--- script " .. sc:GetFullName() .. " [" .. sc.ClassName .. "] (" .. why .. ")"
+        if decompile then
+            local ok, s = pcall(decompile, sc)
+            s = ok and tostring(s) or ("decompile gagal: " .. tostring(s))
+            if #s > 60000 then s = s:sub(1, 60000) .. "\n...[dipotong, total " .. #s .. " karakter]" end
+            out[#out + 1] = s
+        else
+            out[#out + 1] = "(executor ga punya decompile)"
+        end
+    end
+    -- 1) struktur GUI + nilai properti (SkillCheckKeyIcon = cuma ikon tombol, sudah diketahui, tidak di-decompile lagi)
+    local g = pg:FindFirstChild("SkillCheckPromptGui")
+    if g then
+        for _, d in ipairs(g:GetDescendants()) do
+            out[#out + 1] = d:GetFullName() .. " [" .. d.ClassName .. "] " .. at(d) .. " | " .. props(d)
+            if d:IsA("LuaSourceContainer") then
+                if d.Name == "SkillCheckKeyIcon" then seen[d] = true else src(d, "di dalam SkillCheckPromptGui") end
+            end
+        end
+    else
+        out[#out + 1] = "SkillCheckPromptGui ga ketemu (jalankan dump pas lagi repair)"
+    end
+    -- 2) script yang terhubung ke sinyal skill check
+    out[#out + 1] = "=== koneksi sinyal ==="
+    if getconnections then
+        local sigs = {}
+        if Check then sigs[#sigs + 1] = {"Check.Visible", Check:GetPropertyChangedSignal("Visible")} end
+        if Goal then sigs[#sigs + 1] = {"Goal.Rotation", Goal:GetPropertyChangedSignal("Rotation")} end
+        if Line then sigs[#sigs + 1] = {"Line.Rotation", Line:GetPropertyChangedSignal("Rotation")} end
+        if action then sigs[#sigs + 1] = {"action.MouseButton1Down", action.MouseButton1Down} end
+        for _, s in ipairs(sigs) do
+            local okc, cons = pcall(getconnections, s[2])
+            out[#out + 1] = s[1] .. ": " .. (okc and (#cons .. " koneksi") or "getconnections gagal")
+            if okc then
+                for _, c in ipairs(cons) do
+                    local ok, sc = pcall(function() return getfenv(c.Function).script end)
+                    if ok and typeof(sc) == "Instance" and sc:IsA("LuaSourceContainer") then src(sc, "terhubung ke " .. s[1]) end
+                end
+            end
+        end
+    else
+        out[#out + 1] = "(executor ga punya getconnections)"
+    end
+    -- 3) script yang namanya relevan (yang lagi jalan + module yang sudah dimuat)
+    out[#out + 1] = "=== script bernama relevan ==="
+    for _, fnName in ipairs({"getscripts", "getloadedmodules"}) do
+        local fn = (fnName == "getscripts") and getscripts or getloadedmodules
+        if type(fn) == "function" then
+            local okl, list = pcall(fn)
+            if okl and type(list) == "table" then
+                for _, sc in ipairs(list) do
+                    local n = sc.Name:lower()
+                    if n:find("skill", 1, true) or n:find("repair", 1, true) or n:find("generator", 1, true) or n:find("qte", 1, true) then
+                        out[#out + 1] = "cocok: " .. sc:GetFullName() .. " [" .. sc.ClassName .. "]"
+                        src(sc, "nama cocok")
+                    end
+                end
+            end
+        else
+            out[#out + 1] = "(executor ga punya " .. fnName .. ")"
+        end
+    end
+    -- 4) remote yang namanya relevan (nama saja)
+    out[#out + 1] = "=== remote relevan ==="
+    for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+        if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+            local n = d.Name:lower()
+            if n:find("skill", 1, true) or n:find("repair", 1, true) or n:find("gen", 1, true) or n:find("check", 1, true) or n:find("explo", 1, true) or n:find("fail", 1, true) then
+                out[#out + 1] = d:GetFullName() .. " [" .. d.ClassName .. "]"
+            end
+        end
+    end
+    local ok = appendfile and pcall(appendfile, JH.dir("log") .. "skillcheck_dump.txt", table.concat(out, "\n") .. "\n")
+    notify(ok and "Dump v2 disimpan: jin_log/skillcheck_dump.txt" or "Dump gagal (executor ga punya appendfile)")
+end
+cSC:Dropdown("SC_Mode", "Mode", {"Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = (v == "Instant") and "Perfect" or v end) -- "Instant" dibuang (game: jarum lompat = generator meledak); config lama dipetakan ke Perfect
+cSC:Button("Dump skill check (debug)", function() S.sc.dump() end)
 function S.sc.dump() -- debug: simpan struktur GUI skill check + source script-nya (kalau executor punya decompile) buat nyari aturan "jarum lompat = meledak"
     local out = {os.date("%H:%M:%S") .. " === dump skill check ==="}
     local function at(inst)
