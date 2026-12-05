@@ -438,35 +438,34 @@ espFolder = Instance.new("Folder")
 espFolder.Name = "JinESP"
 attach(espFolder)
 pvis, ovis, selfBB = {}, {}, {}
--- ===== Gaya ESP player: Highlight (bawaan) / Box / Corner box / Highlight + Box =====
--- Box = BillboardGui berukuran stud (ngikutin bounding box karakter, selalu hadap kamera, AlwaysOnTop), bukan Drawing API,
--- jadi jalan di executor tanpa Drawing. Ukuran stud lewat Size scale BELUM dicek di game. Semua di S.box (tanpa local baru: batas 200 local per chunk).
--- "Corner + Item" = gaya referensi: corner box tipis, nama di atas (warna kategori), ikon item yang lagi dipegang + [jarak] di bawah.
--- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png), diunduh dari GitHub kalau belum ada
--- atau isi S.box.itemIds["parrying_dagger"] = "rbxassetid://..." . Ikon ga ketemu -> tampil nama item sebagai teks.
-S.box = {style = "Highlight", thick = 2, fill = false, hp = false, cd = 60, icons = {}, itemIds = {}, dl = {},
-    styles = {"Highlight", "Box", "Corner box", "Highlight + Box", "Corner + Item"}}
-function S.box.make(part)
-    local bb = Instance.new("BillboardGui")
-    bb.Size = UDim2.fromScale(4.4, 6.2)
-    bb.AlwaysOnTop = true
-    bb.LightInfluence = 0
-    bb.Adornee = part
-    local o = {bb = bb, segs = {}}
-    local fill = Instance.new("Frame")
-    fill.Size = UDim2.fromScale(1, 1)
-    fill.BackgroundTransparency = 1
-    fill.BorderSizePixel = 0
-    fill.Parent = bb
-    local stroke = Instance.new("UIStroke")
-    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    stroke.Parent = fill
-    local cf = Instance.new("Frame") -- wadah 8 garis sudut
-    cf.Size = UDim2.fromScale(1, 1)
-    cf.BackgroundTransparency = 1
-    cf.BorderSizePixel = 0
-    cf.Visible = false
-    cf.Parent = bb
+-- ===== ESP player: 2 gaya =====
+-- "Highlight"     = Highlight bawaan Roblox (siluet tembus tembok) + label nama/jarak.
+-- "Corner + Item" = gaya referensi. Overlay 2D (ScreenGui, ukuran PIXEL, bukan BillboardGui stud): titik atas/bawah badan diproyeksikan ke layar
+--                   (WorldToViewportPoint), lebar box = 0.5 x tinggi, tiap sudut = 2 garis tipis ujung bulat (panjang 32% lebar).
+--                   Nama di atas box (warna = warna kategori), di bawah box: ikon item yang dipegang (bingkai hitam) + [jarak]M abu-abu.
+-- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png),
+-- diunduh dari GitHub kalau belum ada, atau isi S.box.itemIds["parrying_dagger"] = "rbxassetid://...". Cadangan terakhir: Tool.TextureId, lalu kotak ungu bertuliskan nama item.
+-- Semua di S.box (tanpa local baru: batas 200 local per chunk).
+S.box = {style = "Highlight", thick = 2, cd = 60, icons = {}, itemIds = {}, dl = {}, styles = {"Highlight", "Corner + Item"}}
+function S.box.ensureGui()
+    local B = S.box
+    if B.gui and B.gui.Parent then return B.gui end
+    local g = Instance.new("ScreenGui")
+    g.Name = tostring(math.random(1000000, 9999999))
+    g.ResetOnSpawn = false
+    g.IgnoreGuiInset = true -- koordinat WorldToViewportPoint = koordinat viewport penuh
+    g.DisplayOrder = 5
+    g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    attach(g)
+    B.gui = g
+    return g
+end
+function S.box.make()
+    local root = Instance.new("Frame")
+    root.BackgroundTransparency = 1
+    root.BorderSizePixel = 0
+    root.Visible = false
+    local o = {root = root, segs = {}}
     for ix = 0, 1 do
         for iy = 0, 1 do
             for _, horiz in ipairs({true, false}) do
@@ -477,88 +476,151 @@ function S.box.make(part)
                 local rc = Instance.new("UICorner")
                 rc.CornerRadius = UDim.new(1, 0)
                 rc.Parent = f
-                f.Parent = cf
+                f.Parent = root
                 o.segs[#o.segs + 1] = {f = f, h = horiz}
             end
         end
     end
-    local hpBg = Instance.new("Frame")
-    hpBg.AnchorPoint = Vector2.new(1, 0)
-    hpBg.Position = UDim2.new(0, -5, 0, 0)
-    hpBg.Size = UDim2.new(0, 3, 1, 0)
-    hpBg.BackgroundColor3 = Color3.new(0, 0, 0)
-    hpBg.BackgroundTransparency = 0.35
-    hpBg.BorderSizePixel = 0
-    hpBg.Visible = false
-    hpBg.Parent = bb
-    local hpFill = Instance.new("Frame")
-    hpFill.AnchorPoint = Vector2.new(0, 1)
-    hpFill.Position = UDim2.fromScale(0, 1)
-    hpFill.Size = UDim2.fromScale(1, 1)
-    hpFill.BorderSizePixel = 0
-    hpFill.Parent = hpBg
-    -- panel info: nama di atas box; ikon item (+ teks cooldown) / nama item + [jarak] di bawah box
     local nameL = Instance.new("TextLabel")
     nameL.AnchorPoint = Vector2.new(0.5, 1)
-    nameL.Position = UDim2.new(0.5, 0, 0, -3)
-    nameL.Size = UDim2.new(4, 0, 0, 24)
     nameL.BackgroundTransparency = 1
-    nameL.Font = Enum.Font.GothamMedium
-    nameL.TextSize = 16
-    nameL.TextStrokeTransparency = 0.35
+    nameL.BorderSizePixel = 0
+    nameL.Font = Enum.Font.Roboto
+    nameL.TextStrokeTransparency = 1
     nameL.Visible = false
-    nameL.Parent = bb
+    nameL.Parent = root
     local row = Instance.new("Frame")
     row.AnchorPoint = Vector2.new(0.5, 0)
-    row.Position = UDim2.new(0.5, 0, 1, 3)
-    row.Size = UDim2.new(4, 0, 0, 30)
     row.BackgroundTransparency = 1
     row.BorderSizePixel = 0
     row.Visible = false
-    row.Parent = bb
+    row.Parent = root
     local lay = Instance.new("UIListLayout")
     lay.FillDirection = Enum.FillDirection.Horizontal
     lay.HorizontalAlignment = Enum.HorizontalAlignment.Center
     lay.VerticalAlignment = Enum.VerticalAlignment.Center
     lay.SortOrder = Enum.SortOrder.LayoutOrder
-    lay.Padding = UDim.new(0, 6)
     lay.Parent = row
-    local icon = Instance.new("ImageLabel")
-    icon.Size = UDim2.fromOffset(28, 28)
-    icon.BackgroundTransparency = 1
-    icon.BorderSizePixel = 0
-    icon.LayoutOrder = 1
-    icon.Visible = false
-    icon.Parent = row
+    local iconF = Instance.new("Frame") -- bingkai hitam di sekeliling ikon (kayak referensi)
+    iconF.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+    iconF.BorderSizePixel = 0
+    iconF.LayoutOrder = 1
+    iconF.Visible = false
+    iconF.Parent = row
+    local img = Instance.new("ImageLabel")
+    img.BackgroundTransparency = 1
+    img.BorderSizePixel = 0
+    img.ScaleType = Enum.ScaleType.Fit
+    img.ZIndex = 2
+    img.Parent = iconF
+    local ph = Instance.new("TextLabel") -- cadangan kalau gambar item belum ada: kotak ungu + nama item
+    ph.BackgroundColor3 = Color3.fromRGB(78, 40, 105)
+    ph.BorderSizePixel = 0
+    ph.Font = Enum.Font.GothamBold
+    ph.TextColor3 = Color3.new(1, 1, 1)
+    ph.TextScaled = true
+    ph.TextWrapped = true
+    ph.Visible = false
+    ph.ZIndex = 2
+    ph.Parent = iconF
     local cdL = Instance.new("TextLabel")
     cdL.Size = UDim2.fromScale(1, 1)
     cdL.BackgroundTransparency = 1
     cdL.Font = Enum.Font.GothamBold
-    cdL.TextSize = 11
     cdL.TextColor3 = Color3.new(1, 1, 1)
     cdL.TextStrokeTransparency = 0.2
+    cdL.TextScaled = true
     cdL.Text = ""
-    cdL.ZIndex = 2
-    cdL.Parent = icon
-    local function rowText(order, size)
-        local t = Instance.new("TextLabel")
-        t.AutomaticSize = Enum.AutomaticSize.X
-        t.Size = UDim2.fromOffset(0, 28)
-        t.BackgroundTransparency = 1
-        t.Font = Enum.Font.GothamMedium
-        t.TextSize = size
-        t.TextColor3 = Color3.fromRGB(205, 205, 205)
-        t.TextStrokeTransparency = 0.35
-        t.LayoutOrder = order
-        t.Visible = false
-        t.Parent = row
-        return t
-    end
-    local itemL, distL = rowText(2, 12), rowText(3, 14)
-    o.fill, o.stroke, o.cf, o.hpBg, o.hpFill = fill, stroke, cf, hpBg, hpFill
-    o.nameL, o.row, o.icon, o.cdL, o.itemL, o.distL = nameL, row, icon, cdL, itemL, distL
-    bb.Parent = espFolder
+    cdL.ZIndex = 4
+    cdL.Parent = iconF
+    local distL = Instance.new("TextLabel")
+    distL.AutomaticSize = Enum.AutomaticSize.X
+    distL.BackgroundTransparency = 1
+    distL.BorderSizePixel = 0
+    distL.Font = Enum.Font.Roboto
+    distL.TextColor3 = Color3.fromRGB(215, 215, 215)
+    distL.TextTransparency = 0.35
+    distL.TextStrokeColor3 = Color3.fromRGB(190, 190, 190)
+    distL.TextStrokeTransparency = 0.8
+    distL.LayoutOrder = 2
+    distL.Visible = false
+    distL.Parent = row
+    o.nameL, o.row, o.iconF, o.img, o.ph, o.cdL, o.distL = nameL, row, iconF, img, ph, cdL, distL
+    root.Parent = S.box.ensureGui()
     return o
+end
+-- layout per frame (RenderStepped): cuma posisi/ukuran. Isi teks/warna/ikon diset di S.box.apply (ikut siklus update ESP).
+function S.box.render()
+    local B = S.box
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local corner = B.style == "Corner + Item"
+    local vp = cam.ViewportSize
+    local now = os.clock()
+    local th = B.thick
+    local k = (S.textSize or 13) / 13
+    for _, v in pairs(pvis) do
+        local o = v.box
+        if o and o.root.Parent then
+            local vis = false
+            local hrp, ch = v.hrp, v.char
+            if corner and o.on and hrp and hrp.Parent and ch and ch.Parent then
+                -- tinggi badan + selisih pusat bounding box ke HRP, di-refresh 0.5 dtk (bukan tiap frame)
+                if not o.t or now - o.t > 0.5 then
+                    o.t = now
+                    local ok, cf, size = pcall(function() return ch:GetBoundingBox() end)
+                    if ok and cf and size then
+                        o.h = math.clamp(size.Y, 4, 9)
+                        o.dy = cf.Position.Y - hrp.Position.Y
+                    end
+                end
+                local p = hrp.Position
+                local cy = p.Y + (o.dy or 0)
+                local half = (o.h or 5.5) / 2
+                local top = cam:WorldToViewportPoint(Vector3.new(p.X, cy + half, p.Z))
+                local bot = cam:WorldToViewportPoint(Vector3.new(p.X, cy - half, p.Z))
+                local H = bot.Y - top.Y
+                local W = H * 0.5
+                local cx = (top.X + bot.X) / 2
+                if top.Z > 0.5 and bot.Z > 0.5 and H > 6 and cx + W > -60 and cx - W < vp.X + 60 and bot.Y > -60 and top.Y < vp.Y + 60 then
+                    vis = true
+                    local w, h = math.floor(W + 0.5), math.floor(H + 0.5)
+                    o.root.Position = UDim2.fromOffset(math.floor(cx - W / 2 + 0.5), math.floor(top.Y + 0.5))
+                    o.root.Size = UDim2.fromOffset(w, h)
+                    local arm = math.max(math.floor(w * 0.32 + 0.5), 4)
+                    if o.arm ~= arm or o.th ~= th then
+                        o.arm, o.th = arm, th
+                        for _, sg in ipairs(o.segs) do
+                            sg.f.Size = sg.h and UDim2.fromOffset(arm, th) or UDim2.fromOffset(th, arm)
+                        end
+                    end
+                    -- ukuran info proporsional ke tinggi box (referensi: ikon ~13% tinggi, nama ~7%), diklem biar kebaca dari jauh
+                    local isz = math.clamp(math.floor(h * 0.13 + 0.5), 22, 48)
+                    local ns = math.clamp(math.floor(h * 0.07 * k + 0.5), 11, 26)
+                    local ds = math.clamp(math.floor(isz * 0.42 * k + 0.5), 10, 22)
+                    local gap = math.clamp(math.floor(h * 0.03 + 0.5), 3, 8)
+                    if o.isz ~= isz or o.ns ~= ns or o.ds ~= ds or o.gap ~= gap then
+                        o.isz, o.ns, o.ds, o.gap = isz, ns, ds, gap
+                        local pad = math.max(1, math.floor(isz * 0.05 + 0.5))
+                        o.nameL.TextSize = ns
+                        o.nameL.Size = UDim2.fromOffset(360, ns + 6)
+                        o.nameL.Position = UDim2.new(0.5, 0, 0, -gap)
+                        o.row.Size = UDim2.fromOffset(420, isz)
+                        o.row.Position = UDim2.new(0.5, 0, 1, gap + 2)
+                        o.iconF.Size = UDim2.fromOffset(isz, isz)
+                        o.img.Position = UDim2.fromOffset(pad, pad)
+                        o.img.Size = UDim2.new(1, -2 * pad, 1, -2 * pad)
+                        o.ph.Position = UDim2.fromOffset(pad, pad)
+                        o.ph.Size = UDim2.new(1, -2 * pad, 1, -2 * pad)
+                        o.distL.TextSize = ds
+                        o.distL.Size = UDim2.fromOffset(0, isz)
+                        o.row:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, math.floor(isz * 0.3 + 0.5))
+                    end
+                end
+            end
+            if o.root.Visible ~= vis then o.root.Visible = vis end
+        end
+    end
 end
 -- item yang dibawa: atribut EquippedItem di Player (terbukti dari dump 2026-12-05: "Parrying Dagger", "Riot Shield", "Twist of Fate"); cadangan: atribut karakter, lalu Tool.
 -- Nama item di game: Adrenaline Shot, Bandage, Flashlight, Holy Water, Monkey Paw, Motion Tracker, Parrying Dagger, Riot Shield, Shadow Clone, Twist of Fate, WaxBound Candle.
@@ -646,103 +708,60 @@ function S.box.dump() -- debug: simpan atribut tiap player + tool-nya buat nyari
 end
 function S.box.apply(v, c, hrp, hum, now)
     local B = S.box
-    local st = B.style
-    local useHL = st == "Highlight" or st == "Highlight + Box"
-    if v.hl.Enabled ~= useHL then v.hl.Enabled = useHL end
+    local corner = B.style == "Corner + Item" -- gaya lain (termasuk nilai lama dari config) = Highlight
+    if v.hl.Enabled == corner then v.hl.Enabled = not corner end
     local o = v.box
-    if st == "Highlight" then
-        if o and o.bb.Enabled then o.bb.Enabled = false end
+    if not corner then
+        if o then o.on = false end
         return
     end
-    if not o or not o.bb.Parent or o.bb.Adornee ~= hrp then
-        if o then pcall(o.bb.Destroy, o.bb) end
-        o = B.make(hrp)
+    v.hrp = hrp
+    if not o or not o.root.Parent then
+        if o then pcall(o.root.Destroy, o.root) end
+        o = B.make()
         v.box = o
     end
-    if not o.bb.Enabled then o.bb.Enabled = true end
-    -- ukuran + posisi dari bounding box karakter, di-refresh ~1.5 dtk (bukan tiap frame)
-    if not o.t or now - o.t > 1.5 then
-        o.t = now
-        local ok, cf, size = pcall(function() return v.char:GetBoundingBox() end)
-        if ok and cf and size then
-            o.bb.Size = UDim2.fromScale(math.clamp(math.max(size.X, size.Z) + 0.6, 3, 10), math.clamp(size.Y + 0.5, 4.5, 14))
-            o.bb.StudsOffsetWorldSpace = cf.Position - hrp.Position
-        end
-    end
-    local corner = st == "Corner box" or st == "Corner + Item"
-    if o.corner ~= corner then
-        o.corner = corner
-        o.stroke.Enabled = not corner
-        o.cf.Visible = corner
-    end
-    local th = B.thick
-    if o.th ~= th then
-        o.th = th
-        o.stroke.Thickness = th
-        for _, sg in ipairs(o.segs) do
-            sg.f.Size = sg.h and UDim2.new(0.32, 0, 0, th) or UDim2.new(0, th, 0.16, 0)
-        end
-    end
+    o.on = true
     if o.col ~= c then
         o.col = c
-        o.stroke.Color = c
-        o.fill.BackgroundColor3 = c
+        o.nameL.TextColor3 = c
         for _, sg in ipairs(o.segs) do sg.f.BackgroundColor3 = c end
     end
-    local ft = B.fill and 0.82 or 1
-    if o.ft ~= ft then
-        o.ft = ft
-        o.fill.BackgroundTransparency = ft
+    local nm = (v.infoShowName and v.infoName) or ""
+    if o.nm ~= nm then
+        o.nm = nm
+        o.nameL.Text = nm
+        o.nameL.Visible = nm ~= ""
     end
-    -- panel info (cuma gaya "Corner + Item")
-    local info = st == "Corner + Item"
-    if o.info ~= info then
-        o.info = info
-        o.nameL.Visible = info
-        o.row.Visible = info
+    local item = B.itemOf(v.plr, v.char)
+    local key = item and (item:lower():gsub("[^%w]+", "_")) or nil
+    local tool = item and v.char:FindFirstChildOfClass("Tool")
+    local tex = tool and tool.TextureId or ""
+    local img = key and (B.iconFor(key) or (tex ~= "" and tex or nil)) or nil
+    local hasItem = key ~= nil
+    if o.iconF.Visible ~= hasItem then o.iconF.Visible = hasItem end
+    local showImg = img ~= nil
+    if o.img.Visible ~= showImg then o.img.Visible = showImg end
+    if showImg and o.imgId ~= img then o.imgId = img o.img.Image = img end
+    local phShow = hasItem and not showImg
+    if o.ph.Visible ~= phShow then o.ph.Visible = phShow end
+    local phTxt = phShow and item or ""
+    if o.phT ~= phTxt then o.phT = phTxt o.ph.Text = phTxt end
+    -- cooldown: ParrySpent = bukan siap pakai; hitung mundur cuma ESTIMASI (slider), atribut yang nentuin kapan siap lagi
+    local spent = v.char:GetAttribute("ParrySpent") and true or false
+    if spent then v.spentAt = v.spentAt or now else v.spentAt = nil end
+    local cdTxt, dim = "", 0
+    if key == "parrying_dagger" and spent then
+        local rem = B.cd - (now - v.spentAt)
+        cdTxt = rem > 0 and tostring(math.ceil(rem)) or "CD"
+        dim = 0.55
     end
-    if info then
-        local nm = (v.infoShowName and v.infoName) or ""
-        if o.nm ~= nm then o.nm = nm o.nameL.Text = nm end
-        if o.ncol ~= c then o.ncol = c o.nameL.TextColor3 = c end
-        local ts = (v.infoTs or 13) + 3
-        if o.nts ~= ts then o.nts = ts o.nameL.TextSize = ts end
-        local item = B.itemOf(v.plr, v.char)
-        local key = item and (item:lower():gsub("[^%w]+", "_")) or nil
-        local spent = v.char:GetAttribute("ParrySpent") and true or false
-        if spent then v.spentAt = v.spentAt or now else v.spentAt = nil end
-        local isDagger = key == "parrying_dagger"
-        local img = key and B.iconFor(key) or nil
-        local showIcon = img ~= nil
-        if o.icon.Visible ~= showIcon then o.icon.Visible = showIcon end
-        if showIcon and o.img ~= img then o.img = img o.icon.Image = img end
-        local itemTxt = (item and not showIcon) and item or ""
-        if o.itTxt ~= itemTxt then o.itTxt = itemTxt o.itemL.Text = itemTxt o.itemL.Visible = itemTxt ~= "" end
-        -- cooldown: ParrySpent = bukan siap pakai; hitung mundur cuma ESTIMASI (slider), atribut yang nentuin kapan siap lagi
-        local cdTxt, dim = "", 0
-        if isDagger and spent then
-            local rem = B.cd - (now - v.spentAt)
-            cdTxt = rem > 0 and ("CD " .. math.ceil(rem)) or "CD"
-            dim = 0.55
-        end
-        if o.cdT ~= cdTxt then o.cdT = cdTxt o.cdL.Text = cdTxt end
-        if o.dim ~= dim then o.dim = dim o.icon.ImageTransparency = dim end
-        if isDagger and spent and not showIcon and o.itemL.Visible then
-            o.itemL.Text = item .. " (" .. cdTxt .. ")"
-        end
-        local dtx = v.infoDist and ("[" .. v.infoDist .. "M]") or ""
-        if o.dtx ~= dtx then o.dtx = dtx o.distL.Text = dtx o.distL.Visible = dtx ~= "" end
-    end
-    local showHP = (B.hp and hum and hum.MaxHealth > 0) and true or false
-    if o.hpBg.Visible ~= showHP then o.hpBg.Visible = showHP end
-    if showHP then
-        local r = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
-        if not o.hpR or math.abs(o.hpR - r) > 0.01 then
-            o.hpR = r
-            o.hpFill.Size = UDim2.fromScale(1, r)
-            o.hpFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 255, 110), r)
-        end
-    end
+    if o.cdT ~= cdTxt then o.cdT = cdTxt o.cdL.Text = cdTxt end
+    if o.dim ~= dim then o.dim = dim o.img.ImageTransparency = dim end
+    local dtx = v.infoDist and ("[" .. v.infoDist .. "M]") or ""
+    if o.dtx ~= dtx then o.dtx = dtx o.distL.Text = dtx o.distL.Visible = dtx ~= "" end
+    local rowOn = hasItem or dtx ~= ""
+    if o.row.Visible ~= rowOn then o.row.Visible = rowOn end
 end
 local svC = setmetatable({}, {__mode = "k"})
 local function makeBB(part, offsetY, h)
@@ -776,7 +795,7 @@ function destroyPlayerVis(plr)
         pvis[plr] = nil
         if v.hl then pcall(v.hl.Destroy, v.hl) end
         if v.nameBB then pcall(v.nameBB.Destroy, v.nameBB) end
-        if v.box then pcall(v.box.bb.Destroy, v.box.bb) end
+        if v.box then pcall(v.box.root.Destroy, v.box.root) end
     end
 end
 function destroyObj(inst)
@@ -2635,13 +2654,11 @@ do
     cRange:Slider("ESP_MaxDist", "Jarak max objek (0 = bebas)", 0, 3000, 600, 50, function(v) S.maxDist = v end, "m")
     S.box.g = sD:Group("Gaya ESP", 7)
     S.box.g:Dropdown("ESP_Style", "Gaya ESP (player)", S.box.styles, "Highlight", function(v) S.box.style = v end)
-    S.box.g:Slider("ESP_BoxThick", "Tebal garis box", 1, 4, 2, 1, function(v) S.box.thick = v end)
-    S.box.g:Toggle("ESP_BoxFill", "Isi box (transparan)", false, function(v) S.box.fill = v end)
-    S.box.g:Toggle("ESP_BoxHP", "Bar darah di samping box", false, function(v) S.box.hp = v end)
+    S.box.g:Slider("ESP_BoxThick", "Tebal garis corner", 1, 4, 2, 1, function(v) S.box.thick = v end)
     S.box.g:Slider("ESP_DaggerCD", "Estimasi cooldown dagger", 5, 120, 60, 5, function(v) S.box.cd = v end, "dtk")
     S.box.g:Button("Muat ulang ikon item", function() S.box.icons, S.box.dl, S.box.manifest = {}, {}, nil notify("Ikon item dimuat ulang") end)
     S.box.g:Button("Dump atribut player + item (debug)", function() S.box.dump() end)
-    S.box.g:Label("Gaya \"Corner + Item\": nama di atas, ikon item yang dibawa + jarak di bawah. Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
+    S.box.g:Label("Dua gaya: Highlight (siluet) atau Corner + Item (corner box, nama di atas, ikon item + jarak di bawah). Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
     local cLbl = sD:Group("Label", 1)
     cLbl:Toggle("ESP_Names", "Nama", true, function(v) S.names = v end)
     cLbl:Toggle("ESP_Dist", "Jarak ke player", true, function(v) S.dist = v end)
@@ -8102,6 +8119,7 @@ end)
 local arLast, arBase, arRatio
 track(RS.RenderStepped:Connect(function(dt)
     pcall(updateCone)
+    pcall(S.box.render)
     fpsAcc, fpsN = fpsAcc + dt, fpsN + 1
     local c = workspace.CurrentCamera
     if c and S.fov.on then
@@ -8146,6 +8164,7 @@ function cleanup()
     for plr in pairs(pvis) do destroyPlayerVis(plr) end
     for inst in pairs(ovis) do destroyObj(inst) end
     pcall(function() espFolder:Destroy() end)
+    pcall(function() if S.box.gui then S.box.gui:Destroy() end end)
     pcall(function() coneFolder:Destroy() end)
     pcall(function() if S.ratFolder then S.ratFolder:Destroy() end end)
     pcall(function() if S.parryCircle then S.parryCircle:Destroy() end end)
