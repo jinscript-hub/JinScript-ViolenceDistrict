@@ -54,30 +54,81 @@ local function attach(o)
     end
 end
 local notify = function() end
-local FOLDER = "jin_hub"
+-- Struktur folder workspace:
+--   jin_hub/jin_icon/    jin_icon.png, jin_icons.png, jin_social.png
+--   jin_hub/jin_config/  jin_config.json, jin_profiles.json, jin_parry_btn.json, pistolaim.txt, spearbtn.txt
+--   jin_hub/jin_log/     jin_parry_log.txt, instant_gen_log.txt
+-- File lama (di jin_hub/ atau di root workspace) dipindah otomatis pas execute. JH = satu local buat semua helper (batas 200 local per chunk).
+local JH = {
+    root = "jin_hub",
+    sub = {icon = "jin_icon", config = "jin_config", log = "jin_log"},
+    legacy = {
+        icon = {"jin_icon.png", "jin_icons.png", "jin_social.png"},
+        config = {"jin_config.json", "jin_profiles.json", "jin_parry_btn.json", "pistolaim.txt", "spearbtn.txt"},
+        log = {"jin_parry_log.txt", "instant_gen_log.txt"},
+    },
+}
 local BASE = ""
 pcall(function()
     if makefolder and isfolder then
-        if not isfolder(FOLDER) then makefolder(FOLDER) end
-        if isfolder(FOLDER) then BASE = FOLDER .. "/" end
+        if not isfolder(JH.root) then makefolder(JH.root) end
+        if isfolder(JH.root) then BASE = JH.root .. "/" end
     end
 end)
-local function findFile(name)
-    if not isfile then return nil end
-    for _, p in ipairs({BASE .. name, name}) do
-        local ok, has = pcall(isfile, p)
-        if ok and has then return p end
+-- folder tujuan per jenis file (dibuat kalau belum ada). Kalau subfolder gagal dibuat, jatuh ke jin_hub/ (atau root workspace tanpa makefolder).
+function JH.dir(kind)
+    local d = JH.sub[kind]
+    if not (d and BASE ~= "") then return BASE end
+    local path = BASE .. d
+    local ok, has = pcall(isfolder, path)
+    if not (ok and has) then
+        pcall(makefolder, path)
+        ok, has = pcall(isfolder, path)
     end
+    return (ok and has) and (path .. "/") or BASE
+end
+-- cari file di lokasi baru; kalau cuma ada di lokasi lama, salin ke lokasi baru, cek isinya sama persis, baru hapus yang lama.
+function JH.find(kind, name)
+    if not isfile then return nil end
+    local newP = JH.dir(kind) .. name
+    local okN, hasN = pcall(isfile, newP)
+    if okN and hasN then return newP end
+    for _, old in ipairs({BASE .. name, name}) do
+        if old ~= newP then
+            local okO, hasO = pcall(isfile, old)
+            if okO and hasO then
+                if readfile and writefile then
+                    local okR, data = pcall(readfile, old)
+                    if okR and type(data) == "string" and pcall(writefile, newP, data) then
+                        local okB, back = pcall(readfile, newP)
+                        if okB and back == data then
+                            if delfile then pcall(delfile, old) end
+                            return newP
+                        end
+                    end
+                end
+                return old -- migrasi gagal: pakai file lama biar data ga hilang
+            end
+        end
+    end
+end
+pcall(function()
+    for kind, names in pairs(JH.legacy) do
+        for _, nm in ipairs(names) do JH.find(kind, nm) end
+    end
+end)
+local function findFile(name, kind)
+    return JH.find(kind or "config", name)
 end
 local function assetOf(id, file)
     if id ~= "" then return id end
     if not getcustomasset then return nil end
-    local p = findFile(file)
+    local p = findFile(file, "icon")
     if not p and LINKS.AssetBase ~= "" and writefile then
         local okG, data = pcall(function() return game:HttpGet(LINKS.AssetBase .. file) end)
         if okG and type(data) == "string" and #data > 100 and data:sub(2, 4) == "PNG" then
-            pcall(writefile, BASE .. file, data)
-            p = findFile(file)
+            pcall(writefile, JH.dir("icon") .. file, data)
+            p = findFile(file, "icon")
         end
     end
     if not p then return nil end
@@ -85,8 +136,8 @@ local function assetOf(id, file)
     if ok and a and a ~= "" then return a end
 end
 local function loadLogo()
-    if ICON_ID == "" and ICON_URL ~= "" and writefile and not findFile(ICON_FILE) then
-        pcall(function() writefile(BASE .. ICON_FILE, game:HttpGet(ICON_URL)) end)
+    if ICON_ID == "" and ICON_URL ~= "" and writefile and not findFile(ICON_FILE, "icon") then
+        pcall(function() writefile(JH.dir("icon") .. ICON_FILE, game:HttpGet(ICON_URL)) end)
     end
     return assetOf(ICON_ID, ICON_FILE)
 end
@@ -1420,7 +1471,7 @@ local function saveConfig()
     if not writefile then return end
     local data = {}
     for id, r in pairs(Reg) do data[id] = r.get() end
-    pcall(function() writefile(BASE .. CFG_FILE, HttpService:JSONEncode(data)) end)
+    pcall(function() writefile(JH.dir("config") .. CFG_FILE, HttpService:JSONEncode(data)) end)
 end
 local function touch()
     if loading or dirty then return end
@@ -2045,18 +2096,19 @@ do
     local sA, sC, sM = tSurv:Sub("Auto"), tSurv:Sub("Combat"), tSurv:Sub("Gerak")
     tSurv.route = {
         ["Auto skill check"] = sA, ["Auto Play (survivor)"] = sA,
-        ["Auto parry (Dagger)"] = sC, ["Silent aim (Twist of Fate)"] = sC, ["Pistol kalibrasi (lanjutan)"] = sC,
+        ["Auto parry (Dagger)"] = sC, ["Auto parry - lanjutan"] = sC,
+        ["Silent aim (Twist of Fate)"] = sC, ["Silent aim: tracer"] = sC, ["Silent aim: crosshair instan"] = sC,
         ["Movement"] = sM, default = sA,
     }
     local kV, kC, kI = tKill:Sub("Veil"), tKill:Sub("Combat"), tKill:Sub("Info")
     tKill.route = {
-        ["Silent Veil (tombak)"] = kV, ["Veil lock"] = kV, ["Veil kalibrasi (lanjutan)"] = kV,
-        ["Killer extras"] = kC,
+        ["Silent Veil (tombak)"] = kV, ["Veil lock"] = kV,
+        ["Killer extras"] = kC, ["Hidden lock (skill 1)"] = kC,
         ["Prediksi killer berikutnya"] = kI, default = kC,
     }
     local mV, mP, mF = tMisc:Sub("View"), tMisc:Sub("Performa"), tMisc:Sub("Fun")
     tMisc.route = {
-        ["View"] = mV, ["Fullbright"] = mV, ["Crosshair custom"] = mV,
+        ["View"] = mV, ["Fullbright"] = mV, ["Crosshair custom"] = mV, ["Spectator"] = mV,
         ["Anti lag: efek"] = mP, ["Anti lag: map"] = mP,
         ["Fun menu"] = mF, ["Speed boost"] = mF,
         default = mV,
@@ -2364,7 +2416,7 @@ do
     local REPAIR_ANIM = "101968088258360"
     local IG = {animIds = {[REPAIR_ANIM] = true}, dwell = 0.25, sess = nil, gens = {}, genT = 0, fake = {}, real = nil, busy = false, gui = nil, btn = nil, pos = nil, drag = {}}
     S.ig = IG
-    local LOGF = "jin_hub/instant_gen_log.txt"
+    local LOGF = JH.dir("log") .. "instant_gen_log.txt"
     local function igLog(...)
         local p = table.pack(...)
         for i = 1, p.n do p[i] = tostring(p[i]) end
@@ -2945,7 +2997,7 @@ do local function parryInit()
     cParX:Slider("PAR_NearIgnore", "Abaikan halangan jika dekat", 0, 12, 6, 1, function(v) S.parry.nearIgnore = v end, "m")
     cParX:Toggle("PAR_Log", "Catat log parry (debug)", false, function(v) PARRY_LOG = v end)
     local learned, recent, nopar, stats, idReach, idLag = {}, {}, {}, {}, {}, {}
-    local PFILE = BASE .. "jin_parry_btn.json" -- cuma nyimpen tombol/key parry; data animasi ga ditulis ke file
+    local PFILE = JH.dir("config") .. "jin_parry_btn.json" -- cuma nyimpen tombol/key parry; data animasi ga ditulis ke file
     local pDirty = false
     local function pWrite()
         pDirty = false
@@ -3026,7 +3078,7 @@ do local function parryInit()
         return math.min(1.5, math.max(0.02, a + b * dist))
     end
     for _, pt in ipairs({{2.2, 0.13}, {8.5, 0.24}, {7.0, 0.22}}) do lagAdd("129626174716003", pt[1], pt[2]) end
-    local LOGF = BASE .. "jin_parry_log.txt"
+    local LOGF = JH.dir("log") .. "jin_parry_log.txt"
     local logbuf, logBusy = {}, false
     local function plog(...)
         if not (PARRY_DEBUG or PARRY_LOG) then return end
@@ -4222,10 +4274,11 @@ do
     cSA:Dropdown("SA_Area", "Area bidik", {"Semua arah", "Sudut kamera", "Lingkaran layar"}, "Semua arah", function(v) S.sa.free = v == "Semua arah" S.sa.angleMode = v ~= "Lingkaran layar" updRing() end)
     cSA:Slider("SA_Angle", "Sudut bidik (derajat)", 20, 360, 120, 10, function(v) S.sa.fovAngle = v end)
     cSA:Dropdown("SA_Part", "Bagian bidik", {"Auto", "Badan", "Kepala", "Lengan kanan (lama)"}, "Auto", function(v) S.sa.part = v end)
-    cSA:Toggle("SA_Tracer", "Garis tracer ke killer", true, function(v) S.sa.tracer = v end)
-    cSA:Slider("SA_TracerW", "Tebal garis tracer", 1, 6, 2, 1, function(v) S.sa.thick = v end)
+    cSA.trG = tSurv:Group("Silent aim: tracer", 1) -- field, bukan local baru (batas 200 local per chunk)
+    cSA.trG:Toggle("SA_Tracer", "Garis tracer ke killer", true, function(v) S.sa.tracer = v end)
+    cSA.trG:Slider("SA_TracerW", "Tebal garis tracer", 1, 6, 2, 1, function(v) S.sa.thick = v end)
     local aimLbl, startAimLearn -- grup "Pistol kalibrasi" dihapus (rekam tombol aim, speed, gravitasi): aimLbl tetap nil, startAimLearn tetap kepake internal
-    cSA:Dropdown("SA_TracerMode", "Tracer muncul", {"Pas aiming", "Selalu"}, "Pas aiming", function(v) S.sa.aimMode = v end)
+    cSA.trG:Dropdown("SA_TracerMode", "Tracer muncul", {"Pas aiming", "Selalu"}, "Pas aiming", function(v) S.sa.aimMode = v end)
 
     local function dot3(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
     local saRay = RaycastParams.new()
@@ -4469,7 +4522,7 @@ do
     end
 
     -- ===== deteksi lagi aiming (buat tracer): tombol aim direkam sekali, terus dilacak ditahan/lepas =====
-    local AFILE = BASE .. "pistolaim.txt"
+    local AFILE = JH.dir("config") .. "pistolaim.txt"
     local aimLearn, aimLearning, aimDown = nil, false, {}
     if isfile and readfile then
         local okF, has = pcall(isfile, AFILE)
@@ -4681,7 +4734,8 @@ do
     local INS = {mod = nil, saved = nil, shoot = 0, jam = 0}
     local insTxt
     local function insSay(t) insTxt = t end
-    local insLbl = cSA:Label("Crosshair instan: OFF")
+    cSA.insG = tSurv:Group("Silent aim: crosshair instan", 1)
+    local insLbl = cSA.insG:Label("Crosshair instan: OFF")
     track(RS.Heartbeat:Connect(function()
         if insTxt then insLbl.Text = insTxt insTxt = nil end
     end))
@@ -4720,7 +4774,7 @@ do
     local function insStatus()
         return ("Crosshair instan: ON | balasan server: tembak %d, jam %d"):format(INS.shoot, INS.jam)
     end
-    cSA:Toggle("SA_Instant", "Crosshair instan (tahap terkecil)", false, function(v)
+    cSA.insG:Toggle("SA_Instant", "Crosshair instan (tahap terkecil)", false, function(v)
         S.sa.instant = v
         if v then
             local ok, why = insApply()
@@ -7024,7 +7078,7 @@ xpcall(function()
     -- ---------- pelacak tahan tombol lempar ----------
     local H = {t0 = nil, t1 = nil, name = nil, learn = nil, learning = false}
     S.hold = H
-    local LFILE = BASE .. "spearbtn.txt"
+    local LFILE = JH.dir("config") .. "spearbtn.txt"
     if isfile and readfile then
         local okF, has = pcall(isfile, LFILE)
         if okF and has then
@@ -7450,7 +7504,7 @@ do
         if okP and type(d) == "table" then profiles = d end
     end
     local function persist()
-        if writefile then pcall(writefile, BASE .. PF_FILE, HttpService:JSONEncode(profiles)) end
+        if writefile then pcall(writefile, JH.dir("config") .. PF_FILE, HttpService:JSONEncode(profiles)) end
     end
     local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
     local cPf = tSet:Group("Profil setelan", 2)
