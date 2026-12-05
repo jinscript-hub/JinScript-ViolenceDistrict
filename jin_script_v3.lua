@@ -4451,7 +4451,10 @@ do
         local ah = S.aimHold
         if ah then
             local ch = lp.Character
-            return ah.on and ch ~= nil and ch:FindFirstChild("Twist of Fate") ~= nil
+            local has = ch ~= nil and ch:FindFirstChild("Twist of Fate") ~= nil
+            -- AimHold(false) ga selalu kekirim (mati / pistol dilepas pas lagi aim), jadi status "on" bisa nyangkut
+            if ah.on and not has then ah.on = false end
+            return ah.on and has
         end
         if aimLearn then return aimDown[aimLearn] == true end
         local now = os.clock()
@@ -4546,11 +4549,11 @@ do
                 local ang = math.deg(math.acos(math.clamp(dot3(o, d) / o.Magnitude, -1, 1)))
                 if ang <= S.sa.maxAngle then
                     saSay(("Diarahin ke %s (geser %d derajat) [dipanggil %dx]"):format(tostring(who), math.floor(ang), S.sa.calls))
-                    return d
+                    return d, table.unpack(r, 2, r.n) -- nilai return lain dari fungsi asli ikut diteruskan
                 end
                 saSay("Lolos asli: geser " .. math.floor(ang) .. " derajat > batas [dipanggil " .. S.sa.calls .. "x]")
             else
-                saSay("Lolos asli: " .. tostring(okC and (why or ("arah asli bukan Vector3: " .. typeof(o))) or d) .. " [dipanggil " .. S.sa.calls .. "x]")
+                saSay("Lolos asli: " .. tostring(okC and (why or (typeof(o) == "Vector3" and "arah asli nol" or ("arah asli bukan Vector3: " .. typeof(o)))) or d) .. " [dipanggil " .. S.sa.calls .. "x]")
             end
             return table.unpack(r, 1, r.n)
         end
@@ -4591,6 +4594,97 @@ do
         for mod, rec in pairs(patched) do
             pcall(function() if mod.aimDirection == rec.wrapper then mod.aimDirection = rec.orig end end)
         end
+    end
+
+    -- ===== Crosshair TOF instan: langsung tahap terkecil tanpa nunggu tahan aim =====
+    -- Dasar (decompile TwistoffateClient + TwistoffateTuning): tahap = Tuning.stepFor(waktuTembak - waktuMulaiAim),
+    -- jadwal crosshair dari STEPS[i].at, dan jam dicek di client: tofRoll < STEPS[tahap].jam (peluru ada) / .empty (kosong).
+    -- STEPS[i].at dibuat -1 => crosshair langsung tahap 3 dan tahap yang dikirim ke server = 3.
+    -- Ga diubah: tahan minimum sebelum tembak (STEPS[1].at yang disimpan game pas load) dan cooldown tembak.
+    -- BELUM TERBUKTI: server nerima tahap 3 tanpa tahan 3 dtk. Label nunjukin hitungan balasan server buat dicek.
+    local INS = {mod = nil, saved = nil, shoot = 0, jam = 0}
+    local insTxt
+    local function insSay(t) insTxt = t end
+    local insLbl = cSA:Label("Crosshair instan: OFF")
+    track(RS.Heartbeat:Connect(function()
+        if insTxt then insLbl.Text = insTxt insTxt = nil end
+    end))
+    local function tuningMod()
+        local m = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+        m = m and m:FindFirstChild("Items")
+        m = m and m:FindFirstChild("TwistOfFate")
+        m = m and m:FindFirstChild("TwistoffateTuning")
+        if not m then return nil end
+        local ok, mod = pcall(require, m)
+        if ok and type(mod) == "table" and type(mod.STEPS) == "table" then return mod end
+        return nil
+    end
+    local function insRestore()
+        if INS.mod and INS.saved then
+            for i, rec in pairs(INS.saved) do
+                local st = INS.mod.STEPS[i]
+                if st then st.at, st.casual, st.ranked = rec.at, rec.casual, rec.ranked end
+            end
+        end
+        INS.saved = nil
+    end
+    local function insApply()
+        local mod = tuningMod()
+        if not mod then return false, "modul Tuning belum ada (masuk match dulu)" end
+        if INS.saved and INS.mod == mod then return true end
+        insRestore()
+        INS.mod, INS.saved = mod, {}
+        for i, st in ipairs(mod.STEPS) do
+            INS.saved[i] = {at = st.at, casual = st.casual, ranked = st.ranked}
+            st.at, st.casual = -1, -1
+            if st.ranked ~= nil then st.ranked = -1 end
+        end
+        return true
+    end
+    local function insStatus()
+        return ("Crosshair instan: ON | balasan server: tembak %d, jam %d"):format(INS.shoot, INS.jam)
+    end
+    cSA:Toggle("SA_Instant", "Crosshair instan (tahap terkecil)", false, function(v)
+        S.sa.instant = v
+        if v then
+            local ok, why = insApply()
+            insSay(ok and insStatus() or ("Crosshair instan: nunggu - " .. tostring(why)))
+        else
+            insRestore()
+            insSay("Crosshair instan: OFF")
+        end
+    end)
+    task.spawn(function()
+        while running do
+            task.wait(2)
+            if S.sa.instant then
+                local ok, a, why = pcall(insApply)
+                insSay((ok and a) and insStatus() or ("Crosshair instan: nunggu - " .. tostring(ok and why or a)))
+            end
+        end
+    end)
+    task.spawn(function()
+        local ok, folder = pcall(function()
+            return game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 15):WaitForChild("Items", 15):WaitForChild("Twist of Fate", 15)
+        end)
+        if not (ok and folder) then return end
+        local f, j = folder:FindFirstChild("Fire"), folder:FindFirstChild("Jammed")
+        if f and f:IsA("RemoteEvent") then
+            track(f.OnClientEvent:Connect(function(kind)
+                if S.sa.instant and kind == "Shoot" then INS.shoot = INS.shoot + 1 end
+            end))
+        end
+        if j and j:IsA("RemoteEvent") then
+            track(j.OnClientEvent:Connect(function(gun)
+                local ch = lp.Character
+                if S.sa.instant and typeof(gun) == "Instance" and ch and gun:IsDescendantOf(ch) then INS.jam = INS.jam + 1 end
+            end))
+        end
+    end)
+    local prevRestore = S.saRestore
+    S.saRestore = function()
+        pcall(prevRestore)
+        pcall(insRestore)
     end
 end
 xpcall(function()
