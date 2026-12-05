@@ -446,7 +446,7 @@ pvis, ovis, selfBB = {}, {}, {}
 -- Ikon item: file jin_hub/jin_icon/item_<nama_item>.png (nama = nama item huruf kecil, selain huruf/angka jadi "_", mis. "Parrying Dagger" -> item_parrying_dagger.png),
 -- diunduh dari GitHub kalau belum ada, atau isi S.box.itemIds["parrying_dagger"] = "rbxassetid://...". Cadangan terakhir: Tool.TextureId, lalu kotak ungu bertuliskan nama item.
 -- Semua di S.box (tanpa local baru: batas 200 local per chunk).
-S.box = {style = "Highlight", thick = 2, icons = {}, itemIds = {}, dl = {}, styles = {"Highlight", "Corner + Item"}}
+S.box = {style = "Highlight", thick = 2, scale = 1, icons = {}, itemIds = {}, dl = {}, styles = {"Highlight", "Corner + Item"}}
 function S.box.ensureGui()
     local B = S.box
     if B.gui and B.gui.Parent then return B.gui end
@@ -547,15 +547,23 @@ function S.box.make()
     root.Parent = S.box.ensureGui()
     return o
 end
--- layout per frame (RenderStepped): cuma posisi/ukuran. Isi teks/warna/ikon diset di S.box.apply (ikut siklus update ESP).
-function S.box.render()
+-- layout per frame (BindToRenderStep Last): cuma posisi/ukuran. Isi teks/warna/ikon diset di S.box.apply (ikut siklus update ESP).
+-- Ukuran box = tinggi badan (stud) x pixel-per-stud dari KEDALAMAN (depth) kamera, bukan jarak layar titik kepala-kaki:
+-- proyeksi vertikal ikut mengecil kalau kamera nunduk (top-down), dan 1 px derau bikin box geter. Cara depth ga kena pitch kamera.
+-- Tinggi dihaluskan + deadband 1.6 px, posisi di-snap ke piksel bulat (ukuran genap), teks nama/jarak ukurannya TETAP (ga ikut jarak).
+function S.box.render(dt)
     local B = S.box
     local cam = workspace.CurrentCamera
     if not cam then return end
     local corner = B.style == "Corner + Item"
     local vp = cam.ViewportSize
     local th = B.thick
-    local k = (S.textSize or 13) / 13
+    local ns = math.floor((S.textSize or 13) + 0.5) -- nama: ukuran tetap = slider "Ukuran teks"
+    local ds = math.max(8, ns - 2)                  -- jarak: tetap
+    local gap = 3
+    local ppsBase = vp.Y / (2 * math.tan(math.rad(cam.FieldOfView) / 2)) -- pixel per stud di depth 1 (FOV kamera = vertikal)
+    local sm = 1 - math.exp(-(dt or 1 / 60) * 20)
+    local scale = B.scale or 1
     for _, v in pairs(pvis) do
         local o = v.box
         if o and o.root.Parent then
@@ -564,57 +572,68 @@ function S.box.render()
             if corner and o.on and hrp and hrp.Parent and ch and ch.Parent then
                 -- tinggi badan dari konstanta (HipHeight + setengah HRP), BUKAN GetBoundingBox: bbox ikut animasi/tool jadi box geter dan geser
                 if o.hrp ~= hrp then
-                    o.hrp = hrp
+                    o.hrp, o.sH = hrp, nil
                     local hum = ch:FindFirstChildOfClass("Humanoid")
-                    o.bot = (hum and hum.HipHeight or 2) + hrp.Size.Y / 2 -- HRP -> telapak kaki
-                    o.top = o.bot * 0.92 -- HRP -> puncak kepala
+                    local hip = hum and hum.HipHeight or 0
+                    if (hum and hum.RigType == Enum.HumanoidRigType.R6) or hip <= 0 then
+                        -- R6 / HipHeight 0: kaki nempel ke torso, tinggi kaki dari part-nya (bukan 0, itu bikin box ~1/3 tinggi asli)
+                        local leg = ch:FindFirstChild("Left Leg")
+                        hip = (leg and leg:IsA("BasePart")) and leg.Size.Y or 2
+                    end
+                    o.bot = hip + hrp.Size.Y / 2 -- HRP -> telapak kaki
+                    o.top = o.bot * 0.9          -- HRP -> puncak kepala
+                    o.bh = o.top + o.bot         -- tinggi badan total (stud)
+                    o.cy = (o.top - o.bot) / 2   -- tengah badan relatif HRP
                 end
                 local p = hrp.Position
-                local top = cam:WorldToViewportPoint(Vector3.new(p.X, p.Y + o.top, p.Z))
-                local bot = cam:WorldToViewportPoint(Vector3.new(p.X, p.Y - o.bot, p.Z))
-                local H = bot.Y - top.Y
-                local W = H * 0.45
-                local cx = (top.X + bot.X) / 2
-                if top.Z > 0.5 and bot.Z > 0.5 and H > 6 and cx + W > -60 and cx - W < vp.X + 60 and bot.Y > -60 and top.Y < vp.Y + 60 then
-                    vis = true
-                    local w, h = math.floor(W + 0.5), math.floor(H + 0.5)
-                    local px, py = math.floor(cx - W / 2 + 0.5), math.floor(top.Y + 0.5)
-                    if o.px ~= px or o.py ~= py then
-                        o.px, o.py = px, py
-                        o.root.Position = UDim2.fromOffset(px, py)
-                    end
-                    if o.w ~= w or o.h ~= h then
-                        o.w, o.h = w, h
-                        o.root.Size = UDim2.fromOffset(w, h)
-                    end
-                    local arm = math.max(math.floor(w * 0.32 + 0.5), 3)
-                    if o.arm ~= arm or o.th ~= th then
-                        o.arm, o.th = arm, th
-                        for _, sg in ipairs(o.segs) do
-                            sg.f.Size = sg.h and UDim2.fromOffset(arm, th) or UDim2.fromOffset(th, arm)
+                local c3 = cam:WorldToViewportPoint(Vector3.new(p.X, p.Y + o.cy, p.Z))
+                local depth = c3.Z
+                if depth > 0.5 then
+                    local Hn = math.max(o.bh * (ppsBase / depth) * scale, 14)
+                    local sH = o.sH
+                    if not sH or math.abs(Hn - sH) > sH * 0.35 then sH = Hn else sH = sH + (Hn - sH) * sm end
+                    o.sH = sH
+                    local h, w = o.h, o.w
+                    if not h or math.abs(sH - h) >= 1.6 then h = 2 * math.floor(sH / 2 + 0.5) end
+                    if not w or math.abs(sH * 0.45 - w) >= 1.6 then w = 2 * math.floor(sH * 0.45 / 2 + 0.5) end
+                    local px = math.floor(c3.X + 0.5) - w / 2
+                    local py = math.floor(c3.Y + 0.5) - h / 2
+                    if px + w > -60 and px < vp.X + 60 and py + h > -60 and py < vp.Y + 60 then
+                        vis = true
+                        if o.px ~= px or o.py ~= py then
+                            o.px, o.py = px, py
+                            o.root.Position = UDim2.fromOffset(px, py)
                         end
-                    end
-                    -- ukuran info proporsional ke tinggi box (referensi: ikon ~13% tinggi, nama ~7%), diklem biar kebaca dari jauh
-                    local isz = math.clamp(math.floor(h * 0.13 + 0.5), 8, 44)
-                    local ns = math.clamp(math.floor(h * 0.07 * k + 0.5), 9, 24)
-                    local ds = math.clamp(math.floor(h * 0.055 * k + 0.5), 8, 18)
-                    local gap = math.clamp(math.floor(h * 0.03 + 0.5), 2, 8)
-                    if o.isz ~= isz or o.ns ~= ns or o.ds ~= ds or o.gap ~= gap then
-                        o.isz, o.ns, o.ds, o.gap = isz, ns, ds, gap
-                        local pad = math.max(1, math.floor(isz * 0.05 + 0.5))
-                        o.nameL.TextSize = ns
-                        o.nameL.Size = UDim2.fromOffset(360, ns + 6)
-                        o.nameL.Position = UDim2.new(0.5, 0, 0, -gap)
-                        o.row.Size = UDim2.fromOffset(420, isz)
-                        o.row.Position = UDim2.new(0.5, 0, 1, gap + 2)
-                        o.iconF.Size = UDim2.fromOffset(isz, isz)
-                        o.img.Position = UDim2.fromOffset(pad, pad)
-                        o.img.Size = UDim2.new(1, -2 * pad, 1, -2 * pad)
-                        o.ph.Position = UDim2.fromOffset(pad, pad)
-                        o.ph.Size = UDim2.new(1, -2 * pad, 1, -2 * pad)
-                        o.distL.TextSize = ds
-                        o.distL.Size = UDim2.fromOffset(0, isz)
-                        o.row:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, math.floor(isz * 0.3 + 0.5))
+                        if o.w ~= w or o.h ~= h then
+                            o.w, o.h = w, h
+                            o.root.Size = UDim2.fromOffset(w, h)
+                        end
+                        local arm = math.max(math.floor(w * 0.32 + 0.5), 3)
+                        if o.arm ~= arm or o.th ~= th then
+                            o.arm, o.th = arm, th
+                            for _, sg in ipairs(o.segs) do
+                                sg.f.Size = sg.h and UDim2.fromOffset(arm, th) or UDim2.fromOffset(th, arm)
+                            end
+                        end
+                        -- ikon item masih ikut tinggi box (kelipatan 2 px, min 14) biar kebaca; teks nama/jarak ukurannya tetap
+                        local isz = math.clamp(2 * math.floor(h * 0.13 / 2 + 0.5), 14, 40)
+                        if o.isz ~= isz or o.ns ~= ns or o.ds ~= ds then
+                            o.isz, o.ns, o.ds = isz, ns, ds
+                            local pad = math.max(1, math.floor(isz * 0.05 + 0.5))
+                            o.nameL.TextSize = ns
+                            o.nameL.Size = UDim2.fromOffset(360, ns + 6)
+                            o.nameL.Position = UDim2.new(0.5, 0, 0, -gap)
+                            o.row.Size = UDim2.fromOffset(420, isz)
+                            o.row.Position = UDim2.new(0.5, 0, 1, gap + 2)
+                            o.iconF.Size = UDim2.fromOffset(isz, isz)
+                            o.img.Position = UDim2.fromOffset(pad, pad)
+                            o.img.Size = UDim2.new(1, -2 * pad, 1, -2 * pad)
+                            o.ph.Position = UDim2.fromOffset(pad, pad)
+                            o.ph.Size = UDim2.new(1, -2 * pad, 1, -2 * pad)
+                            o.distL.TextSize = ds
+                            o.distL.Size = UDim2.fromOffset(0, isz)
+                            o.row:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, math.floor(isz * 0.3 + 0.5))
+                        end
                     end
                 end
             end
@@ -2647,6 +2666,7 @@ do
     S.box.g = sD:Group("Gaya ESP", 7)
     S.box.g:Dropdown("ESP_Style", "Gaya ESP (player)", S.box.styles, "Highlight", function(v) S.box.style = v end)
     S.box.g:Slider("ESP_BoxThick", "Tebal garis corner", 1, 4, 2, 1, function(v) S.box.thick = v end)
+    S.box.g:Slider("ESP_BoxScale", "Skala box corner", 0.6, 1.6, 1, 0.05, function(v) S.box.scale = v end)
     S.box.g:Button("Muat ulang ikon item", function() S.box.icons, S.box.dl, S.box.manifest = {}, {}, nil notify("Ikon item dimuat ulang") end)
     S.box.g:Button("Dump atribut player + item (debug)", function() S.box.dump() end)
     S.box.g:Label("Dua gaya: Highlight (siluet) atau Corner + Item (corner box, nama di atas, ikon item + jarak di bawah). Ikon diunduh otomatis dari GitHub (atau taruh manual: jin_hub/jin_icon/item_<nama>.png). Cuma buat player; objek masih Highlight.")
@@ -8109,7 +8129,7 @@ task.spawn(function()
 end)
 local arLast, arBase, arRatio
 pcall(function() RS:UnbindFromRenderStep("JinBoxESP") end)
-RS:BindToRenderStep("JinBoxESP", Enum.RenderPriority.Last.Value, function() pcall(S.box.render) end) -- setelah kamera + semua RenderStepped, biar proyeksi ga telat 1 frame (sumber geter)
+RS:BindToRenderStep("JinBoxESP", Enum.RenderPriority.Last.Value, function(dt) pcall(S.box.render, dt) end) -- setelah kamera + semua RenderStepped, biar proyeksi ga telat 1 frame (sumber geter)
 track(RS.RenderStepped:Connect(function(dt)
     pcall(updateCone)
     fpsAcc, fpsN = fpsAcc + dt, fpsN + 1
