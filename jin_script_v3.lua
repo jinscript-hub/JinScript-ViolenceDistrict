@@ -57,7 +57,7 @@ local notify = function() end
 -- Struktur folder workspace:
 --   jin_hub/jin_icon/    jin_icon.png, jin_icons.png, jin_social.png
 --   jin_hub/jin_config/  jin_config.json, jin_profiles.json, jin_parry_btn.json, pistolaim.txt, spearbtn.txt
---   jin_hub/jin_log/     jin_parry_log.txt, instant_gen_log.txt
+--   jin_hub/jin_log/     jin_parry_log.txt, skillcheck_dump.txt
 -- File lama (di jin_hub/ atau di root workspace) dipindah otomatis pas execute. JH = satu local buat semua helper (batas 200 local per chunk).
 local JH = {
     root = "jin_hub",
@@ -65,7 +65,7 @@ local JH = {
     legacy = {
         icon = {"jin_icon.png", "jin_icons.png", "jin_social.png"},
         config = {"jin_config.json", "jin_profiles.json", "jin_parry_btn.json", "pistolaim.txt", "spearbtn.txt"},
-        log = {"jin_parry_log.txt", "instant_gen_log.txt"},
+        log = {"jin_parry_log.txt"},
     },
 }
 local BASE = ""
@@ -1292,7 +1292,7 @@ local function press()
 end
 local function pickKind()
     local m = S.sc.mode
-    if m ~= "Random" then return m == "Instant" and "Perfect" or m end -- jarum ga pernah lompat; Instant = generator muter, skill check tetap Perfect
+    if m ~= "Random" then return m == "Instant" and "Perfect" or m end -- jarum ga pernah lompat; config lama "Instant" = Perfect
     return math.random() < 0.70 and "Perfect" or "Great"
 end
 local function arm()
@@ -2752,304 +2752,45 @@ do
 end
 local cSC = tSurv:Group("Auto skill check", 1)
 cSC:Toggle("SC_Enabled", "Aktif (F6)", true, function(v) S.sc.enabled = v end)
-cSC:Dropdown("SC_Mode", "Mode", {"Instant", "Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = v end)
--- ===== Putar generator (tombol GEN di layar) =====
--- Dasar: recon generator 2026-12-03. Server ngitung progres ~0.9%/dtk per sesi repair (PlayersRepairingCount); client cuma ngirim
--- RepairEvent(titik, true/false, nil, guid, karakter). Tap GEN pas lagi repair: karakter pindah (CFrame) ke sisi generator di samping,
--- kirim RepairEvent baru di situ, sisi lama TIDAK dihentikan (stop dari game buat sesi itu diblok), jadi sesinya tetap jalan.
--- Pas lo berhenti repair semua sesi dihentikan. EKSPERIMEN: belum dites, server bisa nolak atau deteksi.
--- Log diagnosa: workspace/jin_hub/instant_gen_log.txt
-do
-    local RepSg = game:GetService("ReplicatedStorage")
-    local HttpS = game:GetService("HttpService")
-    local REPAIR_ANIM = "101968088258360"
-    local IG = {animIds = {[REPAIR_ANIM] = true}, dwell = 0.25, sess = nil, gens = {}, genT = 0, fake = {}, real = nil, busy = false, gui = nil, btn = nil, pos = nil, drag = {}}
-    S.ig = IG
-    local LOGF = JH.dir("log") .. "instant_gen_log.txt"
-    local function igLog(...)
-        local p = table.pack(...)
-        for i = 1, p.n do p[i] = tostring(p[i]) end
-        pcall(function()
-            if appendfile then appendfile(LOGF, os.date("%H:%M:%S") .. " | " .. table.concat(p, " | ", 1, p.n) .. "\n") end
-        end)
+cSC:Dropdown("SC_Mode", "Mode", {"Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = (v == "Instant") and "Perfect" or v end) -- "Instant" dibuang (game: jarum lompat = generator meledak); config lama dipetakan ke Perfect
+cSC:Button("Dump skill check (debug)", function() S.sc.dump() end)
+function S.sc.dump() -- debug: simpan struktur GUI skill check + source script-nya (kalau executor punya decompile) buat nyari aturan "jarum lompat = meledak"
+    local out = {os.date("%H:%M:%S") .. " === dump skill check ==="}
+    local function at(inst)
+        local t = {}
+        for k, v in pairs(inst:GetAttributes()) do t[#t + 1] = k .. "=" .. tostring(v) end
+        table.sort(t)
+        return table.concat(t, ", ")
     end
-    local function genRemote(name)
-        local r = RepSg:FindFirstChild("Remotes")
-        r = r and r:FindFirstChild("Generator")
-        return r and r:FindFirstChild(name)
+    local function src(sc, why)
+        out[#out + 1] = "--- script " .. sc:GetFullName() .. " (" .. why .. ")"
+        if decompile then
+            local ok, s = pcall(decompile, sc)
+            out[#out + 1] = ok and tostring(s) or ("decompile gagal: " .. tostring(s))
+        else
+            out[#out + 1] = "(executor ga punya decompile)"
+        end
     end
-    local function scanGens()
-        local now = os.clock()
-        if now - IG.genT < 2 then return IG.gens end
-        IG.genT = now
-        local list = {}
-        local map = workspace:FindFirstChild("Map")
-        local folder = map and map:FindFirstChild("Generators")
-        if folder then
-            for _, g in ipairs(folder:GetChildren()) do
-                if g:IsA("Model") then list[#list + 1] = g end
+    local seen = {}
+    local g = pg:FindFirstChild("SkillCheckPromptGui")
+    if g then
+        for _, d in ipairs(g:GetDescendants()) do
+            out[#out + 1] = d:GetFullName() .. " [" .. d.ClassName .. "] " .. at(d)
+            if (d:IsA("LocalScript") or d:IsA("ModuleScript")) and not seen[d] then seen[d] = true src(d, "di dalam SkillCheckPromptGui") end
+        end
+    else
+        out[#out + 1] = "SkillCheckPromptGui ga ketemu (jalankan dump pas lagi repair)"
+    end
+    if getconnections and action then
+        for _, sig in ipairs({action.MouseButton1Down, Line and Line:GetPropertyChangedSignal("Rotation") or nil}) do
+            for _, c in ipairs(getconnections(sig)) do
+                local ok, sc = pcall(function() return getfenv(c.Function).script end)
+                if ok and typeof(sc) == "Instance" and not seen[sc] then seen[sc] = true src(sc, "terhubung ke input/jarum") end
             end
         end
-        IG.gens = list
-        return list
     end
-    local function genPoints(g)
-        local pts = {}
-        for _, c in ipairs(g:GetChildren()) do
-            if c:IsA("BasePart") and c.Name:find("^GeneratorPoint%d") then pts[#pts + 1] = c end
-        end
-        return pts
-    end
-    -- id animasi repair beda per sisi (diumumin server lewat RepairAnim), jadi dikumpulin dinamis; atribut char "repairing" = progres gen (0 kalau ga repair)
-    local function repairingNow(ch)
-        local a = ch:GetAttribute("repairing")
-        if (type(a) == "number" and a > 0) or a == true then return true end
-        if IG.real and IG.real.on then return true end
-        local hum = ch:FindFirstChildOfClass("Humanoid")
-        local an = hum and hum:FindFirstChildOfClass("Animator")
-        if not an then return false end
-        for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
-            local an2 = tr.Animation
-            local id = an2 and tostring(an2.AnimationId):match("%d+")
-            if id and IG.animIds[id] then return true end
-        end
-        return false
-    end
-
-    -- hook RepairEvent: catat titik+guid repair asli dari game, dan blok stop dari game buat sesi yang lagi kita pertahanin
-    pcall(function()
-        if not (hookmetamethod and getnamecallmethod) then return end
-        local old
-        local wrap = newcclosure or function(f) return f end
-        old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
-            if getnamecallmethod() == "FireServer" and typeof(self) == "Instance" and self.Name == "RepairEvent"
-                and not (checkcaller and checkcaller()) then
-                local a1, a2, a3, a4 = ...
-                if a2 == true then
-                    IG.real = {pt = a1, guid = a4, t = os.clock(), on = true}
-                elseif a2 == false then
-                    if IG.real and IG.real.guid == a4 then IG.real.on = false end
-                    if IG.sess and IG.sess.guids[a4] then
-                        igLog("BLOK-STOP", "guid=" .. tostring(a4):sub(1, 8), tostring(a1))
-                        return nil
-                    end
-                end
-            end
-            return old(self, ...)
-        end))
-    end)
-
-    local function igStop(why)
-        local sess = IG.sess
-        if not sess then return end
-        IG.sess = nil
-        local ev, ch = genRemote("RepairEvent"), lp.Character
-        if ev and ch then
-            for _, g in ipairs(sess.ghosts) do
-                pcall(function() ev:FireServer(g.pt, false, nil, g.guid, ch) end)
-            end
-            if sess.realGuid then pcall(function() ev:FireServer(sess.ownPt, false, nil, sess.realGuid, ch) end) end
-        end
-        igLog("STOP", why, "progress=" .. tostring(sess.gen:GetAttribute("RepairProgress")), "count=" .. tostring(sess.gen:GetAttribute("PlayersRepairingCount")))
-        task.delay(3, function() for guid in pairs(sess.guids) do IG.fake[guid] = nil end end)
-    end
-
-    -- tap GEN: pindah ke sisi samping (titik terdekat yang belum dikunjungi) dan mulai sesi repair baru di situ
-    local function igStep()
-        if IG.busy or not running then return end
-        local ch = lp.Character
-        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-        local ev = genRemote("RepairEvent")
-        if not (hrp and ev) or roleOf(lp) == "killer" or S.lobby then return end
-        local sess = IG.sess
-        if not sess then
-            local best, bpt, bd = nil, nil, 15
-            for _, g in ipairs(scanGens()) do
-                for _, pt in ipairs(genPoints(g)) do
-                    local d = (pt.Position - hrp.Position).Magnitude
-                    if d < bd then best, bpt, bd = g, pt, d end
-                end
-            end
-            if not best then notify("Generator", "ga ada generator dekat") return end
-            local cnt = tonumber(best:GetAttribute("PlayersRepairingCount")) or 0
-            if not repairingNow(ch) and cnt < 1 then
-                igLog("NO-REPAIR", "attr=" .. tostring(ch:GetAttribute("repairing")), "real=" .. tostring(IG.real and IG.real.on), "count=" .. cnt)
-                notify("Generator", "mulai repair dulu")
-                return
-            end
-            local own = bpt
-            local real = IG.real
-            if real and typeof(real.pt) == "Instance" and real.pt.Parent == best and os.clock() - real.t < 120 then own = real.pt end
-            sess = {gen = best, ownPt = own, cur = own, visited = {[own] = true}, guids = {}, ghosts = {}, t = os.clock(), tick = 0, ticks = 0}
-            if real and real.guid and real.pt == own then
-                sess.realGuid = real.guid
-                sess.guids[real.guid] = true
-            end
-            IG.sess = sess
-            igLog("START", best:GetFullName(), "own=" .. own.Name, "realGuid=" .. tostring(sess.realGuid and sess.realGuid:sub(1, 8)), "progress=" .. tostring(best:GetAttribute("RepairProgress")), "count=" .. tostring(best:GetAttribute("PlayersRepairingCount")))
-        end
-        local nextPt, nd
-        for _, pt in ipairs(genPoints(sess.gen)) do
-            if not sess.visited[pt] then
-                local d = (pt.Position - sess.cur.Position).Magnitude
-                if not nd or d < nd then nextPt, nd = pt, d end
-            end
-        end
-        if not nextPt then notify("Generator", "semua sisi udah kepasang") return end
-        IG.busy = true
-        task.spawn(function()
-            local guid = HttpS:GenerateGUID(false):lower()
-            sess.guids[guid] = true
-            IG.fake[guid] = true
-            local center = sess.gen:GetPivot().Position
-            local pos = nextPt.Position + Vector3.new(0, 1.5, 0)
-            hrp.CFrame = CFrame.new(pos, Vector3.new(center.X, pos.Y, center.Z))
-            task.wait(IG.dwell) -- biar posisi baru sempat kereplikasi ke server
-            pcall(function() ev:FireServer(nextPt, true, nil, guid, ch) end)
-            sess.visited[nextPt] = true
-            sess.cur = nextPt
-            sess.ghosts[#sess.ghosts + 1] = {pt = nextPt, guid = guid}
-            sess.t = os.clock()
-            igLog("PINDAH", nextPt.Name, "guid=" .. guid:sub(1, 8), "sisi ke-" .. (#sess.ghosts + 1), "count=" .. tostring(sess.gen:GetAttribute("PlayersRepairingCount")), "progress=" .. tostring(sess.gen:GetAttribute("RepairProgress")))
-            IG.busy = false
-        end)
-    end
-
-    -- jaga sesi: berhenti repair / generator hilang / jadi killer -> hentikan semua sesi tambahan
-    task.spawn(function()
-        while running do
-            task.wait(0.25)
-            pcall(function()
-                local sess = IG.sess
-                if not sess then return end
-                local ch = lp.Character
-                if not ch or roleOf(lp) == "killer" or not sess.gen.Parent then igStop("karakter/generator hilang") return end
-                if not IG.busy and not repairingNow(ch) and os.clock() - sess.t > 3 then igStop("berhenti repair") return end
-                if os.clock() - sess.tick >= 2 and sess.ticks < 150 then
-                    sess.tick, sess.ticks = os.clock(), sess.ticks + 1
-                    igLog("TICK", "progress=" .. tostring(sess.gen:GetAttribute("RepairProgress")), "count=" .. tostring(sess.gen:GetAttribute("PlayersRepairingCount")), "paused=" .. tostring(sess.gen:GetAttribute("ProgressPaused")))
-                end
-            end)
-        end
-    end)
-
-    -- skill check sesi tambahan: kalau Auto skill check lagi ON, UI game yang diurus (Perfect); kalau OFF dibales success
-    task.spawn(function()
-        local ev
-        for _ = 1, 40 do
-            ev = genRemote("SkillCheckEvent")
-            if ev then break end
-            task.wait(1)
-        end
-        if not ev or not running then return end
-        track(ev.OnClientEvent:Connect(function(gen, pt, token, char, repGuid)
-            if not (IG.fake[repGuid] and char == lp.Character) then return end
-            igLog("GHOST-SC", tostring(token):sub(1, 8), S.sc.enabled and "diurus auto skill check" or "balas success")
-            if S.sc.enabled then return end
-            local res = genRemote("SkillCheckResultEvent")
-            task.delay(0.15 + math.random() * 0.2, function()
-                if res then pcall(function() res:FireServer("success", 1, gen, pt, token, char) end) end
-            end)
-        end))
-        local ra = genRemote("RepairAnim")
-        if ra then
-            track(ra.OnClientEvent:Connect(function(_, _, _, animId, _, _, _, char)
-                local id = char == lp.Character and tostring(animId):match("%d+")
-                if id and not IG.animIds[id] then
-                    IG.animIds[id] = true
-                    igLog("ANIM-ID", id)
-                end
-            end))
-        end
-        for _, n in ipairs({"SkillCheckFailEvent", "BreakGenEvent"}) do
-            local r = genRemote(n)
-            if r then
-                track(r.OnClientEvent:Connect(function(...)
-                    if IG.sess then igLog("S2C", n, tostring((...))) end
-                end))
-            end
-        end
-    end)
-
-    -- ===== tombol GEN (floating, bisa digeser) =====
-    local function igClear()
-        if IG.gui then pcall(function() IG.gui:Destroy() end) end
-        IG.gui, IG.btn = nil, nil
-        IG.drag.input = nil
-    end
-    local function igBuild(on)
-        igClear()
-        if not on or not running then return end
-        local g = Instance.new("ScreenGui")
-        g.Name = "JinGenSpin"
-        g.ResetOnSpawn = false
-        g.IgnoreGuiInset = true
-        g.DisplayOrder = 21
-        attach(g)
-        IG.gui = g
-        local cam = workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-        local b = Instance.new("TextButton")
-        b.Name = "Gen"
-        b.Size = UDim2.fromOffset(56, 56)
-        b.Position = IG.pos or UDim2.fromOffset(math.max(0, vp.X - 230), math.floor(vp.Y * 0.45))
-        b.AutoButtonColor = false
-        b.Active = true
-        b.Text = "GEN"
-        b.TextSize = 12
-        b.Font = Enum.Font.SourceSansBold
-        b.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-        b.TextColor3 = Color3.fromRGB(240, 240, 240)
-        b.BorderSizePixel = 0
-        local uc = Instance.new("UICorner")
-        uc.CornerRadius = UDim.new(0.5, 0)
-        uc.Parent = b
-        local st = Instance.new("UIStroke")
-        st.Color = Color3.fromRGB(90, 90, 90)
-        st.Thickness = 1.5
-        st.Parent = b
-        b.Parent = g
-        IG.btn = b
-        b.InputBegan:Connect(function(i)
-            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-                IG.drag.input, IG.drag.moved = i, false
-                IG.drag.from, IG.drag.startPos = i.Position, b.AbsolutePosition
-            end
-        end)
-    end
-    track(UIS.InputChanged:Connect(function(i)
-        local d, b = IG.drag.input, IG.btn
-        if not d or not b then return end
-        local isMouse = d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement
-        if not (isMouse or i == d) then return end
-        local delta = i.Position - IG.drag.from
-        if delta.Magnitude > 8 then IG.drag.moved = true end
-        if IG.drag.moved then
-            local cam = workspace.CurrentCamera
-            local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-            local x = math.clamp(IG.drag.startPos.X + delta.X, 0, math.max(0, vp.X - 56))
-            local y = math.clamp(IG.drag.startPos.Y + delta.Y, 0, math.max(0, vp.Y - 56))
-            b.Position = UDim2.fromOffset(x, y)
-            IG.pos = b.Position
-        end
-    end))
-    track(UIS.InputEnded:Connect(function(i)
-        local d = IG.drag.input
-        if d and i == d then
-            local moved = IG.drag.moved
-            IG.drag.input = nil
-            if not moved then igStep() end
-        end
-    end))
-    S.igStop = function()
-        igStop("unload")
-        igClear()
-    end
-
-    cSC:Toggle("SC_GenBtn", "Tombol putar generator", false, function(v) igBuild(v) end)
-    Reg["SC_GenBtn"] = nil -- toggle yang ngirim input ga ikut disimpan di config
-    cSC:Slider("SC_Dwell", "Jeda antar sisi", 0.1, 0.6, 0.25, 0.05, function(v) IG.dwell = v end, "dtk")
-    cSC:Label("Tap GEN pas repair: pindah ke sisi samping, sisi lama tetap kerja. Eksperimen.")
+    local ok = appendfile and pcall(appendfile, JH.dir("log") .. "skillcheck_dump.txt", table.concat(out, "\n") .. "\n")
+    notify(ok and "Dump disimpan: jin_log/skillcheck_dump.txt" or "Dump gagal (executor ga punya appendfile)")
 end
 do local function parryInit()
     S.parry = {on = false, aggr = false, dist = 14, last = 0, busy = false, method = 2, hitOnly = false, circle = false, color = Color3.fromRGB(170, 0, 255), detect = false, learn = true, pre = false, hitDot = 0.55, block = 0, cdLo = 0, nl = 0, face = false, human = true, earlyK = 0.043}
@@ -8170,7 +7911,6 @@ function cleanup()
     pcall(function() if S.svRestore then S.svRestore() end end)
     pcall(function() if S.fvRestore then S.fvRestore() end end)
     pcall(function() if S.keRestore then S.keRestore() end end)
-    pcall(function() if S.igStop then S.igStop() end end)
     pcall(function() if S.parryFlush then S.parryFlush() end end)
     pcall(function() if S.xRestore then S.xRestore() end end)
     pcall(function() if S.spRestore then S.spRestore() end end)
