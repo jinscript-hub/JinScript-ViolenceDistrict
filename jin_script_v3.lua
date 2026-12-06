@@ -7253,10 +7253,10 @@ xpcall(function()
     --  * Tombol item HP = "Gui-mob" (Survivor-mob.Controls). Tekan lagi pas rush >= 3 dtk = dash 22 stud/dtk selama 3 dtk. Cooldown 50 dtk.
     -- Mode steering: "upvalue" (cari closure Rush lewat getgc, tulis heading langsung) atau "joystick" (cadangan: Humanoid:Move, kena batas belok game).
     -- BELUM DIUJI di game: pencarian closure lewat getgc/debug.info/debug.getupvalues di executor lo.
-    local rsLbl, apReg
+    local rsLbl, apReg, rsSet, rsGui, rsBtn, rsSync, rsBtnBuild, rsBtnClear
     local rsh = {turn = false, ram = false, smooth = 24, turnDeg = 400, mode = nil, rushAt = 0, dashAt = 0, range = 150, stand = 45, dest = nil, wps = nil, wi = 2, wpsGoal = nil,
         pathAt = 0, computing = false, walkAt = 0, lastPos = nil, lastCheck = 0, thread = nil, stun = false, scanning = false,
-        dumping = false, aim = false, tgt = nil, tgtAt = 0, tipAt = 0, wasCharge = false, cdUntil = 0, autoPress = true, pressAt = 0, pressN = 0}
+        dumping = false, aim = false, tgt = nil, tgtAt = 0, tipAt = 0, wasCharge = false, cdUntil = 0, autoPress = true, pressAt = 0, pressN = 0, once = true, btn = true, move = false, pos = nil, armAt = 0}
     X.rs = rsh
     local rsRP = RaycastParams.new()
     rsRP.FilterType = Enum.RaycastFilterType.Exclude
@@ -7400,39 +7400,59 @@ xpcall(function()
         end
         hum:MoveTo(target)
     end))
+    -- berhenti: mode sekali jalan (default) -> RAM mati + notif; mode terus -> cuma ganti status
+    local function rsHalt(msg)
+        rsh.dest = nil
+        if rsh.once then
+            rsSet(false)
+            notify("Riot Shield", msg)
+        else
+            setLbl(rsLbl, "Status: " .. msg)
+        end
+    end
     local function rsStep()
         rsh.aim = false
         if ap.on then rsh.dest = nil setLbl(rsLbl, "Status: Auto Play lagi nyala, matiin dulu") return end
         local ch, hum, hrp = myChar()
-        if not ch then rsh.dest = nil setLbl(rsLbl, "Status: karakter belum hidup") return end
+        if not ch then rsHalt("karakter belum hidup") return end
         local playing, why = inMatch()
-        if not playing then rsh.dest = nil setLbl(rsLbl, "Status: nunggu match (" .. why .. ")") return end
-        if not rsHas() then rsh.dest = nil setLbl(rsLbl, "Status: Riot Shield belum dipegang") return end
+        if not playing then rsHalt("belum di match (" .. why .. ")") return end
+        if not rsHas() then rsHalt("Riot Shield belum dipegang") return end
         local okS, key = pcall(survivorState, lp, ch, hum, hrp, killers())
         if okS and (key == "hooked" or key == "knocked") then
-            rsh.dest = nil
-            setLbl(rsLbl, key == "hooked" and "Status: lagi digantung" or "Status: lagi jatuh")
+            rsHalt(key == "hooked" and "lagi digantung" or "lagi jatuh")
             return
         end
         local now = os.clock()
         local charging = rsCharging(ch, hrp)
         if charging and not rsh.wasCharge then rsh.rushAt, rsh.dashAt = now, 0 end
-        if rsh.wasCharge and not charging then rsh.cdUntil = now + 50 end -- cooldown item 50 dtk (dari deskripsi game), perkiraan
+        if rsh.wasCharge and not charging then
+            -- rush kelar (nabrak tembok / killer / habis dash)
+            rsh.wasCharge = false
+            if rsh.once then
+                rsHalt("Nyeruduk selesai")
+                return
+            end
+        end
         rsh.wasCharge = charging
         local k, kd = nearestKiller(hrp.Position)
-        if not k or kd > rsh.range then rsh.dest = nil setLbl(rsLbl, "Status: killer ga ada dalam jarak") return end
+        if not k or kd > rsh.range then rsHalt("killer ga ada dalam jarak") return end
         local kc = k.char
         if (kc:GetAttribute("IsStunned") or kc:GetAttribute("Stunned")) then
-            if not rsh.stun then
-                rsh.stun = true
-                notify("Riot Shield", "Killer ke-STUN")
-            end
+            local fresh = not rsh.stun
+            rsh.stun = true
             rsh.dest = nil
             if not charging then pcall(function() hum:MoveTo(hrp.Position) end) end
+            if fresh and rsh.once then
+                rsHalt("Killer ke-STUN")
+                return
+            end
+            if fresh then notify("Riot Shield", "Killer ke-STUN") end
             setLbl(rsLbl, "Status: killer lagi stun")
             return
         end
         rsh.stun = false
+        if not charging and not rsh.aim and now - rsh.armAt > 25 and rsh.once then rsHalt("kelamaan ngejar, dibatalin") return end
         local kv = k.hrp.AssemblyLinearVelocity
         local lead = math.min(kd / math.max(hum.WalkSpeed, 10), 0.5)
         local tgt = k.hrp.Position + Vector3.new(kv.X, 0, kv.Z) * lead
@@ -7450,12 +7470,6 @@ xpcall(function()
                 end
             end
             setLbl(rsLbl, ("Status: CHARGE, mode %s (%dm)"):format(tostring(rsh.mode or "-"), math.floor(kd)))
-            return
-        end
-        if now < rsh.cdUntil then
-            rsh.dest = nil
-            pcall(function() hum:MoveTo(hrp.Position) end)
-            setLbl(rsLbl, ("Status: item cooldown, ~%d dtk lagi (perkiraan)"):format(math.ceil(rsh.cdUntil - now)))
             return
         end
         if kd <= rsh.stand then
@@ -7482,19 +7496,16 @@ xpcall(function()
             if now - rsh.pressAt > 2 then
                 local b = findMobBtn({"gui-mob"})
                 if not b then
-                    if now - rsh.tipAt > 10 then
-                        rsh.tipAt = now
-                        notify("Riot Shield", "Tombol item (Gui-mob) ga ketemu, TEKAN item manual")
-                    end
-                else
-                    rsh.pressAt = now
-                    rsh.pressN = rsh.pressN + 1
-                    btnFire(b, "Down")
-                    if rsh.pressN >= 3 then
-                        rsh.pressN = 0
-                        rsh.cdUntil = now + 20
-                        notify("Riot Shield", "Item ga nyala setelah 3x tap (cooldown / lagi sibuk), nunggu 20 dtk")
-                    end
+                    rsHalt("tombol item (Gui-mob) ga ketemu, TEKAN item manual")
+                    return
+                end
+                rsh.pressAt = now
+                rsh.pressN = rsh.pressN + 1
+                btnFire(b, "Down")
+                if rsh.pressN >= 3 then
+                    rsh.pressN = 0
+                    rsHalt("item ga nyala setelah 3x tap (cooldown / lagi sibuk)")
+                    return
                 end
             end
             setLbl(rsLbl, ("Status: tap item (%dm)"):format(math.floor(kd)))
@@ -7533,9 +7544,10 @@ xpcall(function()
         rsh.aim = false
         rsh.thread = nil
     end
-    local function rsSet(v)
+    rsSet = function(v)
         rsh.ram = v and true or false
         if rsh.ram then
+            rsh.armAt, rsh.pressN, rsh.wasCharge, rsh.stun = os.clock(), 0, false, false
             if ap.on then
                 if apReg then apReg.set(false) else apSet(false) end
             end
@@ -7546,11 +7558,88 @@ xpcall(function()
             if hum then pcall(function() hum:MoveTo(hrp.Position) end) end
             setLbl(rsLbl, "Status: mati")
         end
+        if rsSync then rsSync() end
     end
+    -- ===== Tombol RAM melayang (tekan = jalan / batalin, bisa digeser) =====
+    local rsDrag = {input = nil, from = nil, startPos = nil}
+    rsSync = function()
+        if not rsBtn then return end
+        if rsh.move then
+            rsBtn.BackgroundColor3 = Color3.fromRGB(60, 90, 160)
+            rsBtn.TextColor3 = Color3.fromRGB(240, 240, 240)
+        else
+            rsBtn.BackgroundColor3 = rsh.ram and Color3.fromRGB(245, 245, 245) or Color3.fromRGB(28, 28, 28)
+            rsBtn.TextColor3 = rsh.ram and Color3.fromRGB(12, 12, 12) or Color3.fromRGB(240, 240, 240)
+        end
+    end
+    rsBtnClear = function()
+        rsDrag.input = nil
+        if rsGui then pcall(function() rsGui:Destroy() end) end
+        rsGui, rsBtn = nil, nil
+    end
+    rsBtnBuild = function()
+        rsBtnClear()
+        if not rsh.btn or not running then return end
+        local g = Instance.new("ScreenGui")
+        g.Name = "JinRam"
+        g.ResetOnSpawn = false
+        g.IgnoreGuiInset = true
+        g.DisplayOrder = 21
+        attach(g)
+        rsGui = g
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+        local b = Instance.new("TextButton")
+        b.Name = "RAM"
+        b.Size = UDim2.fromOffset(52, 52)
+        b.Position = rsh.pos or UDim2.fromOffset(math.max(0, vp.X - 96), math.floor(vp.Y * 0.35))
+        b.AutoButtonColor = false
+        b.Active = true
+        b.Text = "RAM"
+        b.TextSize = 16
+        b.Font = Enum.Font.SourceSansBold
+        b.BorderSizePixel = 0
+        local uc = Instance.new("UICorner")
+        uc.CornerRadius = UDim.new(0.5, 0)
+        uc.Parent = b
+        local st = Instance.new("UIStroke")
+        st.Color = Color3.fromRGB(90, 90, 90)
+        st.Thickness = 1.5
+        st.Parent = b
+        b.Parent = g
+        rsBtn = b
+        rsSync()
+        b.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                rsDrag.input, rsDrag.from, rsDrag.startPos = i, i.Position, b.AbsolutePosition
+                if not rsh.move then rsSet(not rsh.ram) end
+            end
+        end)
+    end
+    track(UIS.InputChanged:Connect(function(i)
+        local d = rsDrag.input
+        if not d or not rsBtn or not rsh.move then return end
+        local isMouse = d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement
+        if not (isMouse or i == d) then return end
+        local delta = i.Position - rsDrag.from
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+        local x = math.clamp(rsDrag.startPos.X + delta.X, 0, math.max(0, vp.X - 52))
+        local y = math.clamp(rsDrag.startPos.Y + delta.Y, 0, math.max(0, vp.Y - 52))
+        rsBtn.Position = UDim2.fromOffset(x, y)
+        rsh.pos = rsBtn.Position
+    end))
+    track(UIS.InputEnded:Connect(function(i)
+        local d = rsDrag.input
+        if d and (i == d or (d.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then
+            rsDrag.input = nil
+        end
+    end))
     local function rsStop()
         rsh.turn, rsh.ram, rsh.aim = false, false, false
         rsh.dest, rsh.wps = nil, nil
         pcall(function() RS:UnbindFromRenderStep("JinRsSteer") end)
+        if rsBtnClear then rsBtnClear() end
     end
     local function rsWrite(name, txt)
         local path = JH.dir("log") .. name
@@ -7632,14 +7721,18 @@ xpcall(function()
     rsLbl = cRS:Label("Status: mati")
     cRS:Toggle("RS_Turn", "Belok enteng pas rush (ikut joystick)", false, function(v) rsh.turn = v end)
     cRS:Slider("RS_TurnRate", "Laju belok maks (derajat/dtk, game: 115-200)", 120, 720, 400, 20, function(v) rsh.turnDeg = v end)
-    cRS:Toggle("RS_Ram", "Auto nyeruduk Killer", false, function(v) rsSet(v) end)
+    cRS:Toggle("RS_Btn", "Tombol RAM di layar", true, function(v) rsh.btn = v rsBtnBuild() end)
+    cRS:Toggle("RS_Move", "Mode geser tombol RAM", false, function(v) rsh.move = v rsSync() end)
+    cRS:Toggle("RS_Once", "RAM mati sendiri habis nyeruduk", true, function(v) rsh.once = v end)
     cRS:Slider("RS_Range", "Jarak cari Killer", 30, 300, 150, 10, function(v) rsh.range = v end, "m")
     cRS:Slider("RS_Stand", "Jarak mulai charge", 25, 80, 45, 5, function(v) rsh.stand = v end, "m")
     cRS:Toggle("RS_Press", "Tap tombol item otomatis (HP)", true, function(v) rsh.autoPress = v end)
-    cRS:Label("Alur: ngedeketin killer, badan ngadep killer, tap item otomatis, heading rush dijaga ke killer, dash otomatis setelah 3 dtk. Belum diuji di game.")
+    cRS:Label("Tombol RAM (melayang): tekan 1x = ngejar killer, ngadep, tap item, nyeruduk, dash setelah 3 dtk, lalu mati sendiri. Tekan lagi = batal. Belum diuji di game.")
     cRS:Button("Scan Riot Shield (kirim log)", rsScan)
     cRS:Button("Dump kode Riot Shield (kirim log)", rsDump)
     apReg = Reg["AP_On"]
+    rsh.btn = true
+    rsBtnBuild()
 
     local cMW = tMs:Group("Fun menu", 1)
     cMW:Toggle("MW_On", "Moonwalk (nyala terus)", false, function(v) X.mw.latch = v mwSync() end)
@@ -7669,7 +7762,7 @@ xpcall(function()
 
     mwReg = Reg["MW_On"]
     -- toggle yang menghasilkan input / gerak tidak ikut disimpan di config
-    for _, id in ipairs({"AP_On", "MW_On", "MW_Move", "SB_On", "RS_Turn", "RS_Ram"}) do
+    for _, id in ipairs({"AP_On", "MW_On", "MW_Move", "SB_On", "RS_Turn", "RS_Move"}) do
         Reg[id] = nil
     end
 
