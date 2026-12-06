@@ -5075,8 +5075,22 @@ do
             if hide then save(i, "Transparency") i.Transparency = 1 end
             if flags.perf or hide then save(i, "CastShadow") i.CastShadow = false end
             if flags.perf and i:IsA("MeshPart") then
-                save(i, "RenderFidelity")
-                i.RenderFidelity = Enum.RenderFidelity.Performance
+                -- RenderFidelity ga bisa diubah saat jalan untuk mesh bertipe SolidModel (union): engine ngasih warning tiap percobaan (ratusan di console).
+                -- Cek hasilnya, catat mesh yang gagal, dan berhenti total setelah 6 kegagalan biar console ga banjir.
+                local rf = AL2.rf
+                if not rf then rf = {bad = {}, fails = 0} AL2.rf = rf end
+                if rf.fails < 6 and i.RenderFidelity ~= Enum.RenderFidelity.Performance then
+                    local key = i.MeshId ~= "" and i.MeshId or "?"
+                    if not rf.bad[key] then
+                        save(i, "RenderFidelity")
+                        i.RenderFidelity = Enum.RenderFidelity.Performance
+                        if i.RenderFidelity ~= Enum.RenderFidelity.Performance then
+                            orig[i].RenderFidelity = nil -- gagal: jangan dicatat buat di-restore (restore juga bakal warning)
+                            rf.bad[key] = true
+                            rf.fails = rf.fails + 1
+                        end
+                    end
+                end
             end
             if (flags.tex or flags.white) and i:IsA("MeshPart") and i.TextureID ~= "" then
                 save(i, "TextureID")
@@ -5219,6 +5233,7 @@ do
     function AL2.set(name, v)
         flags[name] = v and true or false
         if v then
+            if name == "perf" then AL2.rf = nil end -- hitung ulang kegagalan RenderFidelity tiap kali dinyalakan
             applyGlobal()
             sweepAll()
             return
