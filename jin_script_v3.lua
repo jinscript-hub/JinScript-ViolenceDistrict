@@ -5771,6 +5771,9 @@ do
 
     local svOld
     local wrap = newcclosure or function(f) return f end
+    -- setnamecallmethod ga ada di semua executor (terutama HP). Tanpa guard, 3 cabang di hook bakal error nil-call tiap AimHold/SpearState/SpearThrow
+    -- dan ngerusak remote asli game. Disimpan di field SV (bukan local baru) biar ga nambah hitungan local per chunk.
+    SV.nc = setnamecallmethod or function() end
     if hookmetamethod and getnamecallmethod then
         svOld = hookmetamethod(game, "__namecall", wrap(function(self, ...)
             local method = getnamecallmethod()
@@ -5780,17 +5783,17 @@ do
                 if nm == "spearstate" then
                     local a, _, c = ...
                     if a == "charge" and type(c) == "number" then chargeTs = c end
-                    setnamecallmethod(method)
+                    SV.nc(method)
                     return svOld(self, ...)
                 elseif nm == "aimhold" then
                     local _, on = ...
                     S.aimHold = {on = on == true, t = os.clock()} -- Twist of Fate: AimHold(gun, true/false) pas mulai/selesai aim (dari log spy)
-                    setnamecallmethod(method)
+                    SV.nc(method)
                     return svOld(self, ...)
                 elseif nm == "spearthrow" and SV.on then
                     local args = table.pack(...)
                     pcall(handleThrow, args)
-                    setnamecallmethod(method)
+                    SV.nc(method)
                     return svOld(self, table.unpack(args, 1, args.n))
                 end
             end
@@ -7118,7 +7121,7 @@ xpcall(function()
                     local n, who = btnFire(b, "Down", ONLY_SURV)
                     if n > 0 then
                         ap.btn, ap.btnWho, ap.btnT = b, who, now
-                        ap.btnProg = select(1, genProgress(goalInst)) or 0
+                        ap.btnProg = goalKind == "gen" and (select(1, genProgress(goalInst)) or 0) or 0 -- progress cuma ada di generator (gate/heal bukan model generator)
                     end
                 end
             end
@@ -7240,6 +7243,273 @@ xpcall(function()
         end
     end
 
+    -- ===== Riot Shield: belok enteng + auto nyeruduk Killer =====
+    -- TERBUKTI dari dump: item "Riot Shield" (atribut EquippedItem) dan killer ke-stun lewat atribut IsStunned/Stunned.
+    -- BELUM DIKETAHUI: kenapa belok shield berat (script game / WalkSpeed / AutoRotate) dan apa yang memicu stun.
+    -- Belok enteng di sini muter badan sendiri tiap frame ke arah jalan (teknik sama kayak moonwalk). Kalau game maksa balik
+    -- rotasinya, hasilnya kurang; tombol Scan nulis datanya buat dicocokin. BELUM diuji di game.
+    local rsLbl, apReg
+    local rsh = {turn = false, ram = false, smooth = 24, range = 150, rot = false, dest = nil, wps = nil, wi = 2, wpsGoal = nil,
+        pathAt = 0, computing = false, walkAt = 0, lastPos = nil, lastCheck = 0, thread = nil, stun = false, scanning = false}
+    X.rs = rsh
+    local rsRP = RaycastParams.new()
+    rsRP.FilterType = Enum.RaycastFilterType.Exclude
+    local function rsHas()
+        local it = S.ctx and S.ctx.item or ""
+        return it:find("riot", 1, true) ~= nil
+    end
+    local function rsRepath(hrp, pos)
+        if rsh.computing then return end
+        rsh.computing = true
+        local from = hrp.Position
+        task.spawn(function()
+            pcall(function()
+                local path = PathfindingService:CreatePath({AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true})
+                path:ComputeAsync(from, pos)
+                if path.Status == Enum.PathStatus.Success then
+                    rsh.wps, rsh.wi = path:GetWaypoints(), 2
+                else
+                    rsh.wps = nil
+                end
+            end)
+            rsh.wpsGoal, rsh.pathAt, rsh.computing = pos, os.clock(), false
+        end)
+    end
+    -- belok enteng: selama Riot Shield dipegang dan lagi jalan, hadap langsung ke arah gerak (halus, bukan snap)
+    track(RS.Heartbeat:Connect(function(dt)
+        local on = running and (rsh.turn or rsh.ram) and rsHas() and not (X.mw.latch or X.mw.held)
+        local ch, hum, hrp
+        if on then ch, hum, hrp = myChar() end
+        if not ch then
+            if rsh.rot then
+                rsh.rot = false
+                local _, h = myChar()
+                if h then h.AutoRotate = true end
+            end
+            return
+        end
+        local md = hum.MoveDirection
+        if hum.Sit or md.Magnitude < 0.1 then return end
+        if hum.AutoRotate then hum.AutoRotate = false end
+        rsh.rot = true
+        local lv = hrp.CFrame.LookVector
+        local cur = math.atan2(-lv.X, -lv.Z)
+        local nw = cur + wrapPi(math.atan2(-md.X, -md.Z) - cur) * (1 - math.exp(-dt * rsh.smooth))
+        hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, nw, 0)
+    end))
+    -- steering ke titik look-ahead di jalur (sama konsepnya kayak Auto Play), tapi state sendiri
+    local rsSteerAt = 0
+    track(RS.Heartbeat:Connect(function()
+        if not rsh.ram or not rsh.dest then return end
+        local now = os.clock()
+        if now - rsh.walkAt > 0.4 or now - rsSteerAt < 0.03 then return end
+        rsSteerAt = now
+        local ch, hum, hrp = myChar()
+        if not ch then return end
+        local pos = hrp.Position
+        local function hd(v) return Vector3.new(v.X - pos.X, 0, v.Z - pos.Z).Magnitude end
+        local wps, target = rsh.wps, rsh.dest
+        if wps and #wps > 0 then
+            local n = #wps
+            local wi = math.clamp(rsh.wi, 1, n)
+            while wi < n and (hd(wps[wi].Position) < 3 or hd(wps[wi + 1].Position) < hd(wps[wi].Position)) do wi = wi + 1 end
+            rsh.wi = wi
+            local j = wi
+            while j < n and hd(wps[j + 1].Position) < 9
+                and wps[j + 1].Action ~= Enum.PathWaypointAction.Jump and wps[j].Action ~= Enum.PathWaypointAction.Jump do
+                j = j + 1
+            end
+            target = wps[j].Position
+            if wps[wi].Action == Enum.PathWaypointAction.Jump and hd(wps[wi].Position) < 5 then hum.Jump = true end
+        end
+        hum:MoveTo(target)
+    end))
+    local function rsStep()
+        if ap.on then rsh.dest = nil setLbl(rsLbl, "Status: Auto Play lagi nyala, matiin dulu") return end
+        local ch, hum, hrp = myChar()
+        if not ch then rsh.dest = nil setLbl(rsLbl, "Status: karakter belum hidup") return end
+        local playing, why = inMatch()
+        if not playing then rsh.dest = nil setLbl(rsLbl, "Status: nunggu match (" .. why .. ")") return end
+        if not rsHas() then rsh.dest = nil setLbl(rsLbl, "Status: Riot Shield belum dipegang") return end
+        local okS, key = pcall(survivorState, lp, ch, hum, hrp, killers())
+        if okS and (key == "hooked" or key == "knocked") then
+            rsh.dest = nil
+            setLbl(rsLbl, key == "hooked" and "Status: lagi digantung" or "Status: lagi jatuh")
+            return
+        end
+        local k, kd = nearestKiller(hrp.Position)
+        if not k or kd > rsh.range then rsh.dest = nil setLbl(rsLbl, "Status: killer ga ada dalam jarak") return end
+        local kc = k.char
+        if (kc:GetAttribute("IsStunned") or kc:GetAttribute("Stunned")) then
+            if not rsh.stun then
+                rsh.stun = true
+                notify("Riot Shield", "Killer ke-STUN")
+            end
+            rsh.dest = nil
+            pcall(function() hum:MoveTo(hrp.Position) end)
+            setLbl(rsLbl, "Status: killer lagi stun")
+            return
+        end
+        rsh.stun = false
+        local now = os.clock()
+        local kv = k.hrp.AssemblyLinearVelocity
+        local lead = math.min(kd / math.max(hum.WalkSpeed, 10), 0.5)
+        local tgt = k.hrp.Position + Vector3.new(kv.X, 0, kv.Z) * lead
+        if now - rsh.walkAt > 1 then ap.sprN = 0 end -- segmen baru buat apSprint
+        rsh.walkAt, rsh.dest = now, tgt
+        rsRP.FilterDescendantsInstances = {ch, kc}
+        local blocked = workspace:Raycast(hrp.Position, tgt - hrp.Position, rsRP) ~= nil
+        if not blocked and kd < 60 then
+            rsh.wps, rsh.wpsGoal = nil, nil -- jalan lurus, ga ada objek di antara
+        else
+            local goalMoved = (not rsh.wpsGoal) or (rsh.wpsGoal - tgt).Magnitude > 8
+            local pathEnded = rsh.wps and rsh.wi > #rsh.wps
+            if (goalMoved and now - rsh.pathAt > 0.6) or ((not rsh.wps or pathEnded) and now - rsh.pathAt > 1.5) then
+                rsRepath(hrp, tgt)
+            end
+        end
+        if now - rsh.lastCheck > 2 then
+            if rsh.lastPos and (hrp.Position - rsh.lastPos).Magnitude < 1.5 and kd > 6 then
+                hum.Jump = true
+                rsh.wps = nil
+                rsh.pathAt = 0
+            end
+            rsh.lastPos, rsh.lastCheck = hrp.Position, now
+        end
+        apSprint(ch, hrp)
+        setLbl(rsLbl, ("Status: ngejar killer (%dm)"):format(math.floor(kd)))
+    end
+    local function rsLoop()
+        while running and rsh.ram do
+            local ok, err = pcall(rsStep)
+            if not ok then setLbl(rsLbl, "Status: error " .. tostring(err):sub(1, 40)) end
+            task.wait(0.1)
+        end
+        rsh.thread = nil
+    end
+    local function rsSet(v)
+        rsh.ram = v and true or false
+        if rsh.ram then
+            if ap.on then
+                if apReg then apReg.set(false) else apSet(false) end
+            end
+            if not rsh.thread then rsh.thread = task.spawn(rsLoop) end
+        else
+            rsh.dest, rsh.wps, rsh.stun = nil, nil, false
+            local _, hum, hrp = myChar()
+            if hum then pcall(function() hum:MoveTo(hrp.Position) end) end
+            setLbl(rsLbl, "Status: mati")
+        end
+    end
+    local function rsStop()
+        rsh.turn, rsh.ram = false, false
+        rsh.dest, rsh.wps = nil, nil
+        if rsh.rot then
+            rsh.rot = false
+            local _, hum = myChar()
+            if hum then hum.AutoRotate = true end
+        end
+    end
+    -- Scan: kumpulin data soal Riot Shield + 6 detik sampel belok, ditulis ke file dan clipboard
+    local function rsScan()
+        if rsh.scanning then return end
+        rsh.scanning = true
+        task.spawn(function()
+            local okAll, errAll = pcall(function()
+                local out = {}
+                local function add(t) out[#out + 1] = t end
+                local function attrs(inst, label)
+                    local ok, a = pcall(function() return inst:GetAttributes() end)
+                    if ok and a then
+                        local ks = {}
+                        for k, v in pairs(a) do ks[#ks + 1] = k .. "=" .. tostring(v) end
+                        table.sort(ks)
+                        add(label .. " attr: " .. (#ks > 0 and table.concat(ks, ", ") or "-"))
+                    end
+                end
+                local KW = {"riot", "shield", "bash", "charge"}
+                local function hit(n)
+                    n = n:lower()
+                    for _, w in ipairs(KW) do
+                        if n:find(w, 1, true) then return true end
+                    end
+                    return false
+                end
+                local function walk(root, label, limit)
+                    if not root then return end
+                    local n = 0
+                    for _, d in ipairs(root:GetDescendants()) do
+                        if hit(d.Name) then
+                            n = n + 1
+                            if n > limit then add(label .. ": ... (kepotong)") break end
+                            add(("%s: %s [%s]"):format(label, d:GetFullName(), d.ClassName))
+                            attrs(d, "    ")
+                        end
+                    end
+                end
+                local ch, hum = myChar()
+                local bp = lp:FindFirstChildOfClass("Backpack")
+                add("== Riot Shield scan | exec " .. tostring(EXEC) .. " | " .. os.date("%Y-%m-%d %H:%M:%S"))
+                add("EquippedItem=" .. tostring(lp:GetAttribute("EquippedItem")) .. " | ctx.item=" .. tostring(S.ctx and S.ctx.item) .. " | ctx.role=" .. tostring(S.ctx and S.ctx.role))
+                attrs(lp, "Player")
+                if ch then attrs(ch, "Char") end
+                if hum then
+                    add(("Humanoid WalkSpeed=%.2f JumpPower=%.2f AutoRotate=%s PlatformStand=%s"):format(hum.WalkSpeed, hum.JumpPower, tostring(hum.AutoRotate), tostring(hum.PlatformStand)))
+                end
+                for _, root in ipairs({ch, bp}) do
+                    if root then
+                        for _, t in ipairs(root:GetChildren()) do
+                            if t:IsA("Tool") and hit(t.Name) then
+                                attrs(t, "Tool " .. t.Name)
+                                local c = 0
+                                for _, d in ipairs(t:GetDescendants()) do
+                                    c = c + 1
+                                    if c > 40 then add("  ...") break end
+                                    add("  " .. d.ClassName .. " " .. d.Name)
+                                end
+                            end
+                        end
+                    end
+                end
+                walk(ch, "Char", 40)
+                walk(bp, "Backpack", 40)
+                walk(lp:FindFirstChild("PlayerScripts"), "PlayerScripts", 40)
+                walk(lp:FindFirstChild("PlayerGui"), "PlayerGui", 60)
+                walk(game:GetService("ReplicatedStorage"), "RS", 60)
+                local pgui = lp:FindFirstChild("PlayerGui")
+                if pgui then
+                    local names = {}
+                    for _, g in ipairs(pgui:GetChildren()) do
+                        if g:IsA("ScreenGui") and g.Name:lower():find("mob", 1, true) then
+                            for _, b in ipairs(g:GetDescendants()) do
+                                if b:IsA("GuiButton") and #names < 80 then names[#names + 1] = b.Name .. (b.Visible and "" or "(hidden)") end
+                            end
+                        end
+                    end
+                    add("Tombol HP: " .. (#names > 0 and table.concat(names, ", ") or "-"))
+                end
+                notify("Riot Shield", "Scan 6 dtk: pegang shield, jalan sambil belok-belok")
+                add("-- sampel tiap 0.2 dtk: t | WalkSpeed | AutoRotate | |MoveDir| | yaw(derajat) | AngVelY")
+                local t0 = os.clock()
+                while os.clock() - t0 < 6 and running do
+                    local c2, h2, r2 = myChar()
+                    if c2 then
+                        local lv = r2.CFrame.LookVector
+                        add(("%.1f | %.1f | %s | %.2f | %d | %.2f"):format(os.clock() - t0, h2.WalkSpeed, tostring(h2.AutoRotate), h2.MoveDirection.Magnitude, math.floor(math.deg(math.atan2(-lv.X, -lv.Z))), r2.AssemblyAngularVelocity.Y))
+                    end
+                    task.wait(0.2)
+                end
+                local txt = table.concat(out, "\n")
+                local path = JH.dir("log") .. "jin_riot_scan.txt"
+                local okW = writefile and pcall(writefile, path, txt)
+                local okC = setclipboard and pcall(setclipboard, txt)
+                notify("Riot Shield", (okW and ("Log: " .. path) or "Log ga bisa ditulis") .. (okC and " | disalin ke clipboard" or ""))
+            end)
+            rsh.scanning = false
+            if not okAll then notify("Riot Shield", "Scan error: " .. tostring(errAll):sub(1, 60)) end
+        end)
+    end
+
     -- ===== UI =====
     local cAP = tSv:Group("Auto Play (survivor)", 1)
     apLbl = cAP:Label("Status: mati")
@@ -7248,6 +7518,15 @@ xpcall(function()
     cAP:Toggle("AP_Heal", "Heal teman (beta)", false, function(v) ap.heal = v end)
     cAP:Slider("AP_Flee", "Jarak menghindar Killer", 15, 90, 45, 5, function(v) ap.flee = v end, "m")
     cAP:Label("Skill check (F6) biarin ON biar repair jalan. Heal belum dikonfirmasi.")
+    local cRS = tSv:Group("Riot Shield", 1)
+    rsLbl = cRS:Label("Status: mati")
+    cRS:Toggle("RS_Turn", "Belok enteng (pegang Riot Shield)", false, function(v) rsh.turn = v end)
+    cRS:Slider("RS_Smooth", "Kecepatan belok (makin gede makin sigap)", 8, 40, 24, 2, function(v) rsh.smooth = v end)
+    cRS:Toggle("RS_Ram", "Auto nyeruduk Killer", false, function(v) rsSet(v) end)
+    cRS:Slider("RS_Range", "Jarak cari Killer", 30, 300, 150, 10, function(v) rsh.range = v end, "m")
+    cRS:Label("Auto nyeruduk ikut ngenteng belok. Lari otomatis ngikut setelan Auto Play. Belum diuji di game.")
+    cRS:Button("Scan Riot Shield (kirim log)", rsScan)
+    apReg = Reg["AP_On"]
 
     local cMW = tMs:Group("Fun menu", 1)
     cMW:Toggle("MW_On", "Moonwalk (nyala terus)", false, function(v) X.mw.latch = v mwSync() end)
@@ -7277,13 +7556,14 @@ xpcall(function()
 
     mwReg = Reg["MW_On"]
     -- toggle yang menghasilkan input / gerak tidak ikut disimpan di config
-    for _, id in ipairs({"AP_On", "MW_On", "MW_Move", "SB_On"}) do
+    for _, id in ipairs({"AP_On", "MW_On", "MW_Move", "SB_On", "RS_Turn", "RS_Ram"}) do
         Reg[id] = nil
     end
 
     S.xRestore = function()
         X.sb.on, X.mw.latch, X.mw.held = false, false, false
         apSet(false)
+        pcall(rsStop)
         chClear()
         mwBtnClear()
         local _, mhum = myChar()
