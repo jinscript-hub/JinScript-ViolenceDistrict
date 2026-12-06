@@ -7243,17 +7243,18 @@ xpcall(function()
         end
     end
 
-    -- ===== Riot Shield: belok enteng pas charge + auto nyeruduk Killer =====
-    -- TERBUKTI (scan 2026-12-06): Riot Shield itu item CHARGE. Deskripsi game: ramp ke 17 stud/dtk dalam 4 dtk, maks 35 dtk atau sampai
-    -- nabrak tembok/killer; charge >= 3 dtk bikin killer ke-stun; pakai lagi = dash 22 stud/dtk 3 dtk lalu lambat 1.5 dtk; cooldown 50 dtk.
-    -- Pas charge: atribut karakter MovementLocked=true, MoveDirection selalu 0 (joystick ga ngaruh), overridelookscript=true, dan arah badan
-    -- ngikutin atribut CamLook (arah kamera). Jadi belok = muter kamera. Remote item: Remotes.Items["Riot Shield"].Charge (argumen BELUM diketahui).
-    -- Dari dump kode (RiotShieldHitbox): START_SPEED 10, RUSH_SPEED 17, RAMP_TIME 4, STUN_READY_TIME 3, CHARGE_SPEED 22, CHARGE_TIME 3, ENDLAG 4 stud/dtk 1.5 dtk.
-    -- Jarak rush 3 dtk pertama = 30 + 7/4 * 9/2 = ~38 stud, makanya jarak mulai charge default 45. Dash kedua (coast) arahnya = getFlatForward(HRP) = arah BADAN.
-    -- Tombol item HP = ImageButton "Gui-mob" di PlayerGui["Survivor-mob"].Controls; handler-nya MouseButton1Down + CircularHitbox.inside(posisi tap).
-    -- BELUM DIKETAHUI: apa yang nentuin arah rush pertama (kamera / badan / joystick) dan batas belok, karena dump RiotShieldClient kepotong di 40.000 karakter.
+    -- ===== Riot Shield: belok enteng pas rush + auto nyeruduk Killer =====
+    -- TERBUKTI dari dump RiotShieldClient utuh + scan3 (2026-12-06):
+    --  * Rush 100% di client: BindToRenderStep("Rush", Character+1). Arah = variabel lokal "heading" (Vector3 datar, awalnya LookVector HRP).
+    --    Tiap frame: heading diputar ke arah JOYSTICK (MoveDirection) dgn laju 3.5 -> 2.0 rad/dtk (linear sepanjang ramp 4 dtk; 2.0 pas dash),
+    --    lalu HRP.CFrame = lookAt(heading) dan LinearVelocity = heading * kecepatan (10 -> 17 stud/dtk, dash 22). Kamera ga ngaruh.
+    --  * Scan3 cocok: laju belok badan ~120 derajat/dtk, arah kecepatan = arah badan (selisih rata-rata 2 derajat), kamera rata-rata 27 derajat meleset.
+    --  * Karena HRP.CFrame ditimpa game tiap frame, muter HRP dari luar percuma. Yang bisa diubah: upvalue heading (debug.setupvalue) atau input joystick.
+    --  * Tombol item HP = "Gui-mob" (Survivor-mob.Controls). Tekan lagi pas rush >= 3 dtk = dash 22 stud/dtk selama 3 dtk. Cooldown 50 dtk.
+    -- Mode steering: "upvalue" (cari closure Rush lewat getgc, tulis heading langsung) atau "joystick" (cadangan: Humanoid:Move, kena batas belok game).
+    -- BELUM DIUJI di game: pencarian closure lewat getgc/debug.info/debug.getupvalues di executor lo.
     local rsLbl, apReg
-    local rsh = {turn = false, ram = false, smooth = 24, range = 150, stand = 45, dest = nil, wps = nil, wi = 2, wpsGoal = nil,
+    local rsh = {turn = false, ram = false, smooth = 24, turnDeg = 400, mode = nil, rushAt = 0, dashAt = 0, range = 150, stand = 45, dest = nil, wps = nil, wi = 2, wpsGoal = nil,
         pathAt = 0, computing = false, walkAt = 0, lastPos = nil, lastCheck = 0, thread = nil, stun = false, scanning = false,
         dumping = false, aim = false, tgt = nil, tgtAt = 0, tipAt = 0, wasCharge = false, cdUntil = 0, autoPress = true, pressAt = 0, pressN = 0}
     X.rs = rsh
@@ -7286,40 +7287,91 @@ xpcall(function()
             rsh.wpsGoal, rsh.pathAt, rsh.computing = pos, os.clock(), false
         end)
     end
-    -- badan muter halus ke target: (a) auto nyeruduk lagi ngebidik (siap charge / lagi charge) -> ke killer,
-    -- (b) belok enteng pas charge manual -> ke arah CamLook (belum terbukti game nurut arah badan pas rush pertama, lihat BELUM DIKETAHUI)
+    -- sebelum rush: badan muter halus ngadep killer (heading awal rush = LookVector HRP). Pas rush game nimpa CFrame tiap frame, jadi skip.
     track(RS.Heartbeat:Connect(function(dt)
-        if not (running and (rsh.turn or rsh.aim) and rsHas()) then return end
+        if not (running and rsh.ram and rsh.aim and rsh.tgt and os.clock() - rsh.tgtAt < 0.4 and rsHas()) then return end
         local ch, _, hrp = myChar()
-        if not ch then return end
-        local yaw
-        if rsh.aim and rsh.tgt and os.clock() - rsh.tgtAt < 0.4 then
-            local d = rsh.tgt - hrp.Position
-            if Vector3.new(d.X, 0, d.Z).Magnitude > 0.5 then yaw = math.atan2(-d.X, -d.Z) end
-        elseif rsh.turn and rsCharging(ch, hrp) then
-            local cl = ch:GetAttribute("CamLook")
-            if typeof(cl) == "Vector3" and (cl.X ~= 0 or cl.Z ~= 0) then yaw = math.atan2(-cl.X, -cl.Z) end
-        end
-        if not yaw then return end
+        if not ch or hrp:FindFirstChild("RushVelocity") or ch:GetAttribute("MovementLocked") == true then return end
+        local d = rsh.tgt - hrp.Position
+        if Vector3.new(d.X, 0, d.Z).Magnitude < 0.5 then return end
         local lv = hrp.CFrame.LookVector
         local cur = math.atan2(-lv.X, -lv.Z)
-        local nw = cur + wrapPi(yaw - cur) * (1 - math.exp(-dt * rsh.smooth))
+        local nw = cur + wrapPi(math.atan2(-d.X, -d.Z) - cur) * (1 - math.exp(-dt * rsh.smooth))
         hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, nw, 0)
     end))
-    -- kamera ngikutin killer (yaw aja, pitch dibiarin) pas charge / siap charge, dijalankan tepat setelah kamera game update
-    pcall(function() RS:UnbindFromRenderStep("JinRsAim") end)
-    RS:BindToRenderStep("JinRsAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
-        if not (running and rsh.ram and rsh.aim and rsh.tgt and os.clock() - rsh.tgtAt < 0.4) then return end
-        local cam = workspace.CurrentCamera
-        local ch, _, hrp = myChar()
-        if not (cam and ch) then return end
-        local d = rsh.tgt - hrp.Position
-        local flat = Vector3.new(d.X, 0, d.Z)
-        if flat.Magnitude < 0.5 then return end
-        local cf = cam.CFrame
-        local py = math.clamp(cf.LookVector.Y, -0.9, 0.9)
-        local nl = flat.Unit * math.sqrt(1 - py * py) + Vector3.new(0, py, 0)
-        cam.CFrame = cf:Lerp(CFrame.lookAt(cf.Position, cf.Position + nl), 1 - math.exp(-dt * 12))
+    -- cari closure render-step "Rush" punya RiotShieldClient: upvalue-nya memuat LinearVelocity "RushVelocity" yang lagi aktif + satu Vector3 (heading)
+    local gupv = (debug and debug.getupvalues) or getupvalues
+    local supv = (debug and debug.setupvalue) or setupvalue
+    local rsCl = {f = nil, idx = nil, lv = nil, busy = false}
+    local function rsFindRush(rv)
+        if rsCl.lv == rv then return rsCl.f and rsCl or nil end -- tiap RushVelocity baru cuma dicari sekali
+        if rsCl.busy or not (getgc and gupv and supv and debug and debug.info) then return nil end
+        rsCl.lv, rsCl.f, rsCl.idx, rsCl.busy = rv, nil, nil, true
+        task.spawn(function()
+            pcall(function()
+                local fns = getgc()
+                for i = 1, #fns do
+                    local f = fns[i]
+                    if type(f) == "function" then
+                        local okS, src = pcall(debug.info, f, "s")
+                        if okS and type(src) == "string" and src:find("RiotShieldClient", 1, true) then
+                            local okU, ups = pcall(gupv, f)
+                            if okU and type(ups) == "table" then
+                                local hit, vidx
+                                for k, v in pairs(ups) do
+                                    if v == rv then hit = true elseif typeof(v) == "Vector3" and not vidx then vidx = k end
+                                end
+                                if hit and vidx then
+                                    rsCl.f, rsCl.idx = f, vidx
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if i % 4000 == 0 then task.wait() end
+                end
+            end)
+            rsCl.busy = false
+        end)
+        return nil
+    end
+    -- steering pas rush, dijalankan SEBELUM render-step Rush game (Character) biar heading kita yang dipakai frame itu.
+    -- ram: arahin heading ke killer. turn: bantu heading muter ke arah joystick lebih cepat dari batas game.
+    pcall(function() RS:UnbindFromRenderStep("JinRsSteer") end)
+    RS:BindToRenderStep("JinRsSteer", Enum.RenderPriority.Character.Value, function(dt)
+        if not (running and (rsh.turn or rsh.ram) and rsHas()) then rsh.mode = nil return end
+        local ch, hum, hrp = myChar()
+        local rv = ch and hrp:FindFirstChild("RushVelocity")
+        if not rv then rsh.mode = nil return end
+        local want
+        if rsh.ram and rsh.aim and rsh.tgt and os.clock() - rsh.tgtAt < 0.4 then
+            local d = rsh.tgt - hrp.Position
+            local f = Vector3.new(d.X, 0, d.Z)
+            if f.Magnitude > 0.5 then want = f.Unit end
+        elseif rsh.turn then
+            local md = hum.MoveDirection
+            local f = Vector3.new(md.X, 0, md.Z)
+            if f.Magnitude > 0.2 then want = f.Unit end
+        end
+        local cl = rsFindRush(rv)
+        if not cl then
+            rsh.mode = "joystick"
+            if want and rsh.ram then hum:Move(want, false) end
+            return
+        end
+        rsh.mode = "upvalue"
+        if not want then return end
+        local okU, ups = pcall(gupv, cl.f)
+        local h = okU and type(ups) == "table" and ups[cl.idx]
+        if typeof(h) ~= "Vector3" then return end
+        local a = math.atan2(h.X * want.Z - h.Z * want.X, h.X * want.X + h.Z * want.Z)
+        local cap = math.rad(rsh.turnDeg) * dt
+        local step = math.clamp(a, -cap, cap)
+        if math.abs(step) > 1e-4 then
+            local nh = (CFrame.Angles(0, -step, 0) * CFrame.new(h)).Position -- konvensi putar sama kayak script game
+            nh = Vector3.new(nh.X, 0, nh.Z)
+            if nh.Magnitude > 0.01 then pcall(supv, cl.f, cl.idx, nh.Unit) end
+        end
     end)
     -- steering jalan biasa ke titik look-ahead di jalur (konsep sama kayak Auto Play), cuma dipakai pas NGEDEKETIN killer
     local rsSteerAt = 0
@@ -7364,6 +7416,7 @@ xpcall(function()
         end
         local now = os.clock()
         local charging = rsCharging(ch, hrp)
+        if charging and not rsh.wasCharge then rsh.rushAt, rsh.dashAt = now, 0 end
         if rsh.wasCharge and not charging then rsh.cdUntil = now + 50 end -- cooldown item 50 dtk (dari deskripsi game), perkiraan
         rsh.wasCharge = charging
         local k, kd = nearestKiller(hrp.Position)
@@ -7388,7 +7441,15 @@ xpcall(function()
             rsh.dest = nil
             rsh.aim = true
             rsh.pressN = 0
-            setLbl(rsLbl, ("Status: CHARGE, ngarahin ke killer (%dm)"):format(math.floor(kd)))
+            -- dash (22 stud/dtk) baru bisa setelah rush >= 3 dtk; game nolak sendiri kalau belum waktunya, jadi aman ditekan
+            if rsh.autoPress and now - rsh.rushAt > 3.2 and kd > 10 and now - rsh.dashAt > 1.5 then
+                local b = findMobBtn({"gui-mob"})
+                if b then
+                    rsh.dashAt = now
+                    btnFire(b, "Down")
+                end
+            end
+            setLbl(rsLbl, ("Status: CHARGE, mode %s (%dm)"):format(tostring(rsh.mode or "-"), math.floor(kd)))
             return
         end
         if now < rsh.cdUntil then
@@ -7401,17 +7462,12 @@ xpcall(function()
             rsh.dest = nil
             rsh.aim = true
             pcall(function() hum:MoveTo(hrp.Position) end)
-            -- tunggu badan + kamera udah ngadep killer, baru tap item (arah rush belum pasti ngikut yang mana)
+            -- tunggu badan ngadep killer (heading awal rush = LookVector HRP), baru tap item
             local d = tgt - hrp.Position
             local want = math.atan2(-d.X, -d.Z)
-            local lv, cam = hrp.CFrame.LookVector, workspace.CurrentCamera
+            local lv = hrp.CFrame.LookVector
             local bodyErr = math.abs(wrapPi(want - math.atan2(-lv.X, -lv.Z)))
-            local camErr = 0
-            if cam then
-                local cv = cam.CFrame.LookVector
-                camErr = math.abs(wrapPi(want - math.atan2(-cv.X, -cv.Z)))
-            end
-            if bodyErr > 0.2 or camErr > 0.25 then
+            if bodyErr > 0.2 then
                 setLbl(rsLbl, ("Status: ngarahin ke killer (%dm)"):format(math.floor(kd)))
                 return
             end
@@ -7494,7 +7550,7 @@ xpcall(function()
     local function rsStop()
         rsh.turn, rsh.ram, rsh.aim = false, false, false
         rsh.dest, rsh.wps = nil, nil
-        pcall(function() RS:UnbindFromRenderStep("JinRsAim") end)
+        pcall(function() RS:UnbindFromRenderStep("JinRsSteer") end)
     end
     local function rsWrite(name, txt)
         local path = JH.dir("log") .. name
@@ -7574,13 +7630,13 @@ xpcall(function()
     cAP:Label("Skill check (F6) biarin ON biar repair jalan. Heal belum dikonfirmasi.")
     local cRS = tSv:Group("Riot Shield", 1)
     rsLbl = cRS:Label("Status: mati")
-    cRS:Toggle("RS_Turn", "Belok enteng pas charge", false, function(v) rsh.turn = v end)
-    cRS:Slider("RS_Smooth", "Kecepatan belok (makin gede makin sigap)", 8, 40, 24, 2, function(v) rsh.smooth = v end)
+    cRS:Toggle("RS_Turn", "Belok enteng pas rush (ikut joystick)", false, function(v) rsh.turn = v end)
+    cRS:Slider("RS_TurnRate", "Laju belok maks (derajat/dtk, game: 115-200)", 120, 720, 400, 20, function(v) rsh.turnDeg = v end)
     cRS:Toggle("RS_Ram", "Auto nyeruduk Killer", false, function(v) rsSet(v) end)
     cRS:Slider("RS_Range", "Jarak cari Killer", 30, 300, 150, 10, function(v) rsh.range = v end, "m")
     cRS:Slider("RS_Stand", "Jarak mulai charge", 25, 80, 45, 5, function(v) rsh.stand = v end, "m")
     cRS:Toggle("RS_Press", "Tap tombol item otomatis (HP)", true, function(v) rsh.autoPress = v end)
-    cRS:Label("Alur: ngedeketin killer, badan + kamera ngadep killer, tap item otomatis, arah dijaga ke killer selama charge. Belum diuji di game.")
+    cRS:Label("Alur: ngedeketin killer, badan ngadep killer, tap item otomatis, heading rush dijaga ke killer, dash otomatis setelah 3 dtk. Belum diuji di game.")
     cRS:Button("Scan Riot Shield (kirim log)", rsScan)
     cRS:Button("Dump kode Riot Shield (kirim log)", rsDump)
     apReg = Reg["AP_On"]
