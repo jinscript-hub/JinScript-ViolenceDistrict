@@ -7248,11 +7248,14 @@ xpcall(function()
     -- nabrak tembok/killer; charge >= 3 dtk bikin killer ke-stun; pakai lagi = dash 22 stud/dtk 3 dtk lalu lambat 1.5 dtk; cooldown 50 dtk.
     -- Pas charge: atribut karakter MovementLocked=true, MoveDirection selalu 0 (joystick ga ngaruh), overridelookscript=true, dan arah badan
     -- ngikutin atribut CamLook (arah kamera). Jadi belok = muter kamera. Remote item: Remotes.Items["Riot Shield"].Charge (argumen BELUM diketahui).
-    -- BELUM DIKETAHUI: batas kecepatan belok di script game, dan cara nyalain charge dari script (jadi charge tetap ditekan manual 1x).
+    -- Dari dump kode (RiotShieldHitbox): START_SPEED 10, RUSH_SPEED 17, RAMP_TIME 4, STUN_READY_TIME 3, CHARGE_SPEED 22, CHARGE_TIME 3, ENDLAG 4 stud/dtk 1.5 dtk.
+    -- Jarak rush 3 dtk pertama = 30 + 7/4 * 9/2 = ~38 stud, makanya jarak mulai charge default 45. Dash kedua (coast) arahnya = getFlatForward(HRP) = arah BADAN.
+    -- Tombol item HP = ImageButton "Gui-mob" di PlayerGui["Survivor-mob"].Controls; handler-nya MouseButton1Down + CircularHitbox.inside(posisi tap).
+    -- BELUM DIKETAHUI: apa yang nentuin arah rush pertama (kamera / badan / joystick) dan batas belok, karena dump RiotShieldClient kepotong di 40.000 karakter.
     local rsLbl, apReg
     local rsh = {turn = false, ram = false, smooth = 24, range = 150, stand = 45, dest = nil, wps = nil, wi = 2, wpsGoal = nil,
         pathAt = 0, computing = false, walkAt = 0, lastPos = nil, lastCheck = 0, thread = nil, stun = false, scanning = false,
-        dumping = false, aim = false, tgt = nil, tgtAt = 0, tipAt = 0, wasCharge = false, cdUntil = 0}
+        dumping = false, aim = false, tgt = nil, tgtAt = 0, tipAt = 0, wasCharge = false, cdUntil = 0, autoPress = true, pressAt = 0, pressN = 0}
     X.rs = rsh
     local rsRP = RaycastParams.new()
     rsRP.FilterType = Enum.RaycastFilterType.Exclude
@@ -7283,17 +7286,17 @@ xpcall(function()
             rsh.wpsGoal, rsh.pathAt, rsh.computing = pos, os.clock(), false
         end)
     end
-    -- belok enteng: pas charge, badan langsung muter ke arah kamera (CamLook) atau ke killer kalau auto nyeruduk lagi ngebidik
+    -- badan muter halus ke target: (a) auto nyeruduk lagi ngebidik (siap charge / lagi charge) -> ke killer,
+    -- (b) belok enteng pas charge manual -> ke arah CamLook (belum terbukti game nurut arah badan pas rush pertama, lihat BELUM DIKETAHUI)
     track(RS.Heartbeat:Connect(function(dt)
         if not (running and (rsh.turn or rsh.aim) and rsHas()) then return end
         local ch, _, hrp = myChar()
-        if not (ch and rsCharging(ch, hrp)) then return end
+        if not ch then return end
         local yaw
         if rsh.aim and rsh.tgt and os.clock() - rsh.tgtAt < 0.4 then
             local d = rsh.tgt - hrp.Position
             if Vector3.new(d.X, 0, d.Z).Magnitude > 0.5 then yaw = math.atan2(-d.X, -d.Z) end
-        end
-        if not yaw then
+        elseif rsh.turn and rsCharging(ch, hrp) then
             local cl = ch:GetAttribute("CamLook")
             if typeof(cl) == "Vector3" and (cl.X ~= 0 or cl.Z ~= 0) then yaw = math.atan2(-cl.X, -cl.Z) end
         end
@@ -7384,6 +7387,7 @@ xpcall(function()
         if charging then
             rsh.dest = nil
             rsh.aim = true
+            rsh.pressN = 0
             setLbl(rsLbl, ("Status: CHARGE, ngarahin ke killer (%dm)"):format(math.floor(kd)))
             return
         end
@@ -7397,11 +7401,47 @@ xpcall(function()
             rsh.dest = nil
             rsh.aim = true
             pcall(function() hum:MoveTo(hrp.Position) end)
-            if now - rsh.tipAt > 10 then
-                rsh.tipAt = now
-                notify("Riot Shield", "Posisi pas: TEKAN item sekarang buat mulai charge")
+            -- tunggu badan + kamera udah ngadep killer, baru tap item (arah rush belum pasti ngikut yang mana)
+            local d = tgt - hrp.Position
+            local want = math.atan2(-d.X, -d.Z)
+            local lv, cam = hrp.CFrame.LookVector, workspace.CurrentCamera
+            local bodyErr = math.abs(wrapPi(want - math.atan2(-lv.X, -lv.Z)))
+            local camErr = 0
+            if cam then
+                local cv = cam.CFrame.LookVector
+                camErr = math.abs(wrapPi(want - math.atan2(-cv.X, -cv.Z)))
             end
-            setLbl(rsLbl, ("Status: siap, TEKAN item buat charge (%dm)"):format(math.floor(kd)))
+            if bodyErr > 0.2 or camErr > 0.25 then
+                setLbl(rsLbl, ("Status: ngarahin ke killer (%dm)"):format(math.floor(kd)))
+                return
+            end
+            if not rsh.autoPress then
+                if now - rsh.tipAt > 10 then
+                    rsh.tipAt = now
+                    notify("Riot Shield", "Posisi pas: TEKAN item sekarang buat mulai charge")
+                end
+                setLbl(rsLbl, ("Status: siap, TEKAN item buat charge (%dm)"):format(math.floor(kd)))
+                return
+            end
+            if now - rsh.pressAt > 2 then
+                local b = findMobBtn({"gui-mob"})
+                if not b then
+                    if now - rsh.tipAt > 10 then
+                        rsh.tipAt = now
+                        notify("Riot Shield", "Tombol item (Gui-mob) ga ketemu, TEKAN item manual")
+                    end
+                else
+                    rsh.pressAt = now
+                    rsh.pressN = rsh.pressN + 1
+                    btnFire(b, "Down")
+                    if rsh.pressN >= 3 then
+                        rsh.pressN = 0
+                        rsh.cdUntil = now + 20
+                        notify("Riot Shield", "Item ga nyala setelah 3x tap (cooldown / lagi sibuk), nunggu 20 dtk")
+                    end
+                end
+            end
+            setLbl(rsLbl, ("Status: tap item (%dm)"):format(math.floor(kd)))
             return
         end
         if now - rsh.walkAt > 1 then ap.sprN = 0 end -- segmen baru buat apSprint
@@ -7462,7 +7502,7 @@ xpcall(function()
         local okC = setclipboard and pcall(setclipboard, txt)
         notify("Riot Shield", (okW and ("Log: " .. path) or "Log ga bisa ditulis") .. (okC and " | disalin ke clipboard" or ""))
     end
-    -- Scan: data Riot Shield + sampel 12 dtk. PAKAI item (charge) selama sampel, belok pakai kamera
+    -- Scan: sampel 12 dtk. PAKAI item (charge) selama sampel. Kolom yaw kecepatan vs badan vs kamera = ketahuan arah rush ngikut yang mana
     local function rsScan()
         if rsh.scanning then return end
         rsh.scanning = true
@@ -7470,107 +7510,54 @@ xpcall(function()
             local okAll, errAll = pcall(function()
                 local out = {}
                 local function add(t) out[#out + 1] = t end
-                local function attrs(inst, label)
-                    local ok, a = pcall(function() return inst:GetAttributes() end)
-                    if ok and a then
-                        local ks = {}
-                        for k, v in pairs(a) do ks[#ks + 1] = k .. "=" .. tostring(v) end
-                        table.sort(ks)
-                        add(label .. " attr: " .. (#ks > 0 and table.concat(ks, ", ") or "-"))
-                    end
-                end
-                local ch, hum = myChar()
-                add("== Riot Shield scan v2 | exec " .. tostring(EXEC) .. " | " .. os.date("%Y-%m-%d %H:%M:%S"))
+                add("== Riot Shield scan v3 | exec " .. tostring(EXEC) .. " | " .. os.date("%Y-%m-%d %H:%M:%S"))
                 add("EquippedItem=" .. tostring(lp:GetAttribute("EquippedItem")) .. " | ctx.item=" .. tostring(S.ctx and S.ctx.item))
-                if ch then attrs(ch, "Char") end
-                if hum then
-                    add(("Humanoid WalkSpeed=%.2f AutoRotate=%s"):format(hum.WalkSpeed, tostring(hum.AutoRotate)))
-                end
-                notify("Riot Shield", "Scan 12 dtk: PAKAI item (charge), belok pakai kamera")
-                add("-- sampel tiap 0.1 dtk: t | MovementLocked | Sprinting | kec datar | yaw badan | yaw kamera | yaw CamLook | AngVelY | Speed attr")
+                local b = findMobBtn({"gui-mob"})
+                add("Tombol item Gui-mob: " .. (b and (b:GetFullName() .. " visible=" .. tostring(b.Visible)) or "ga ketemu"))
+                notify("Riot Shield", "Scan 12 dtk: PAKAI item (charge), belok pakai joystick/kamera")
+                add("-- sampel tiap 0.1 dtk: t | MovementLocked | WalkSpeed | kec datar | yaw kecepatan | yaw badan | yaw kamera | yaw CamLook | |MoveDir|")
                 local t0 = os.clock()
                 while os.clock() - t0 < 12 and running do
-                    local c2, _, r2 = myChar()
+                    local c2, h2, r2 = myChar()
                     if c2 then
-                        local lv = r2.CFrame.LookVector
-                        local v = r2.AssemblyLinearVelocity
+                        local lv, v = r2.CFrame.LookVector, r2.AssemblyLinearVelocity
+                        local sp = Vector3.new(v.X, 0, v.Z).Magnitude
                         local cam = workspace.CurrentCamera
                         local cv = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
                         local cl = c2:GetAttribute("CamLook")
-                        local cly = typeof(cl) == "Vector3" and math.floor(math.deg(math.atan2(-cl.X, -cl.Z))) or 0
-                        add(("%.1f | %s | %s | %.1f | %d | %d | %d | %.2f | %s"):format(os.clock() - t0,
-                            tostring(c2:GetAttribute("MovementLocked")), tostring(c2:GetAttribute("Sprinting")),
-                            Vector3.new(v.X, 0, v.Z).Magnitude, math.floor(math.deg(math.atan2(-lv.X, -lv.Z))),
-                            math.floor(math.deg(math.atan2(-cv.X, -cv.Z))), cly, r2.AssemblyAngularVelocity.Y, tostring(c2:GetAttribute("Speed"))))
+                        local function dg(x, z) return math.floor(math.deg(math.atan2(-x, -z))) end
+                        add(("%.1f | %s | %.1f | %.1f | %d | %d | %d | %d | %.2f"):format(os.clock() - t0,
+                            tostring(c2:GetAttribute("MovementLocked")), h2.WalkSpeed, sp, sp > 1 and dg(v.X, v.Z) or 0,
+                            dg(lv.X, lv.Z), dg(cv.X, cv.Z), typeof(cl) == "Vector3" and dg(cl.X, cl.Z) or 0, h2.MoveDirection.Magnitude))
                     end
                     task.wait(0.1)
                 end
-                rsWrite("jin_riot_scan2.txt", table.concat(out, "\n"))
+                rsWrite("jin_riot_scan3.txt", table.concat(out, "\n"))
             end)
             rsh.scanning = false
             if not okAll then notify("Riot Shield", "Scan error: " .. tostring(errAll):sub(1, 60)) end
         end)
     end
-    -- Dump kode: decompile script Riot Shield + script mana pun yang nyebut overridelookscript / CamLook (script yang ngatur belok)
+    -- Dump kode: RiotShieldClient UTUH (versi lama kepotong 40.000 karakter) + ItemRechargeClock (cooldown item)
     local function rsDump()
         if rsh.dumping then return end
         if not decompile then notify("Riot Shield", "Executor ini ga punya decompile") return end
         rsh.dumping = true
         task.spawn(function()
             local okAll, errAll = pcall(function()
-                local out, seen, total = {}, {}, 0
-                local function add(t) out[#out + 1] = t total = total + #t end
-                local function src(sc)
-                    local ok, code = pcall(decompile, sc)
-                    return ok and type(code) == "string" and code or nil
-                end
-                local function take(sc, why)
-                    if seen[sc] then return end
-                    seen[sc] = true
-                    local code = src(sc)
-                    if not code then add("-- " .. sc:GetFullName() .. " : decompile gagal") return end
-                    if #code > 40000 then code = code:sub(1, 40000) .. "\n-- (dipotong)" end
-                    add(("-- ===== %s [%s] (%s) =====\n%s"):format(sc:GetFullName(), sc.ClassName, why, code))
-                end
                 local rss = game:GetService("ReplicatedStorage")
-                local function find(root, path)
-                    local cur = root
-                    for seg in path:gmatch("[^/]+") do cur = cur and cur:FindFirstChild(seg) end
-                    return cur
-                end
-                for _, pth in ipairs({"Modules/Items/RiotShield/RiotShieldClient", "Modules/Items/RiotShield/RiotShieldHitbox"}) do
-                    local sc = find(rss, pth)
-                    if sc then take(sc, "langsung") else add("-- ga ketemu: " .. pth) end
-                end
-                for _, root in ipairs({lp.Character, lp:FindFirstChildOfClass("Backpack")}) do
-                    local m = root and root:FindFirstChild("Riot Shield")
-                    local ls = m and m:FindFirstChild("RiotShield")
-                    if ls then take(ls, "langsung") end
-                end
-                local pa = find(lp, "PlayerScripts/RiotShieldAnimationSounds")
-                if pa then take(pa, "langsung") end
-                local KEYS = {"overridelookscript", "camlook", "movementlocked"}
-                local cnt = 0
-                for _, root in ipairs({lp:FindFirstChild("PlayerScripts"), lp.Character, lp:FindFirstChild("PlayerGui"), rss:FindFirstChild("Modules")}) do
-                    if root and total < 300000 then
-                        for _, d in ipairs(root:GetDescendants()) do
-                            if (d:IsA("LocalScript") or d:IsA("ModuleScript")) and not seen[d] then
-                                cnt = cnt + 1
-                                if cnt > 500 or total >= 300000 then break end
-                                local code = src(d)
-                                if code then
-                                    local low = code:lower()
-                                    for _, kw in ipairs(KEYS) do
-                                        if low:find(kw, 1, true) then take(d, "mengandung '" .. kw .. "'") break end
-                                    end
-                                end
-                                if cnt % 8 == 0 then task.wait() end
-                            end
-                        end
+                local out = {}
+                for _, pth in ipairs({"Modules/Items/RiotShield/RiotShieldClient", "Modules/ItemRechargeClock"}) do
+                    local sc = rss
+                    for seg in pth:gmatch("[^/]+") do sc = sc and sc:FindFirstChild(seg) end
+                    if sc then
+                        local ok, code = pcall(decompile, sc)
+                        out[#out + 1] = ("-- ===== %s (%d karakter) =====\n%s"):format(sc:GetFullName(), ok and #code or 0, ok and code or "decompile gagal")
+                    else
+                        out[#out + 1] = "-- ga ketemu: " .. pth
                     end
                 end
-                add("-- selesai: " .. cnt .. " script dicek")
-                rsWrite("jin_riot_code.txt", table.concat(out, "\n\n"))
+                rsWrite("jin_riot_client.txt", table.concat(out, "\n\n"))
             end)
             rsh.dumping = false
             if not okAll then notify("Riot Shield", "Dump error: " .. tostring(errAll):sub(1, 60)) end
@@ -7592,7 +7579,8 @@ xpcall(function()
     cRS:Toggle("RS_Ram", "Auto nyeruduk Killer", false, function(v) rsSet(v) end)
     cRS:Slider("RS_Range", "Jarak cari Killer", 30, 300, 150, 10, function(v) rsh.range = v end, "m")
     cRS:Slider("RS_Stand", "Jarak mulai charge", 25, 80, 45, 5, function(v) rsh.stand = v end, "m")
-    cRS:Label("Alur: script ngedeketin killer sampai jarak mulai charge, lo TEKAN item 1x, script ngarahin kamera ke killer selama charge. Belum diuji.")
+    cRS:Toggle("RS_Press", "Tap tombol item otomatis (HP)", true, function(v) rsh.autoPress = v end)
+    cRS:Label("Alur: ngedeketin killer, badan + kamera ngadep killer, tap item otomatis, arah dijaga ke killer selama charge. Belum diuji di game.")
     cRS:Button("Scan Riot Shield (kirim log)", rsScan)
     cRS:Button("Dump kode Riot Shield (kirim log)", rsDump)
     apReg = Reg["AP_On"]
