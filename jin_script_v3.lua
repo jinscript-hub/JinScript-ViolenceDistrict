@@ -2851,46 +2851,6 @@ function S.sc.dump() -- debug v2: cari script LOGIKA skill check (bukan cuma iko
     local ok = appendfile and pcall(appendfile, JH.dir("log") .. "skillcheck_dump.txt", table.concat(out, "\n") .. "\n")
     notify(ok and "Dump v2 disimpan: jin_log/skillcheck_dump.txt" or "Dump gagal (executor ga punya appendfile)")
 end
-cSC:Dropdown("SC_Mode", "Mode", {"Perfect", "Great", "Random"}, "Perfect", function(v) S.sc.mode = (v == "Instant") and "Perfect" or v end) -- "Instant" dibuang (game: jarum lompat = generator meledak); config lama dipetakan ke Perfect
-cSC:Button("Dump skill check (debug)", function() S.sc.dump() end)
-function S.sc.dump() -- debug: simpan struktur GUI skill check + source script-nya (kalau executor punya decompile) buat nyari aturan "jarum lompat = meledak"
-    local out = {os.date("%H:%M:%S") .. " === dump skill check ==="}
-    local function at(inst)
-        local t = {}
-        for k, v in pairs(inst:GetAttributes()) do t[#t + 1] = k .. "=" .. tostring(v) end
-        table.sort(t)
-        return table.concat(t, ", ")
-    end
-    local function src(sc, why)
-        out[#out + 1] = "--- script " .. sc:GetFullName() .. " (" .. why .. ")"
-        if decompile then
-            local ok, s = pcall(decompile, sc)
-            out[#out + 1] = ok and tostring(s) or ("decompile gagal: " .. tostring(s))
-        else
-            out[#out + 1] = "(executor ga punya decompile)"
-        end
-    end
-    local seen = {}
-    local g = pg:FindFirstChild("SkillCheckPromptGui")
-    if g then
-        for _, d in ipairs(g:GetDescendants()) do
-            out[#out + 1] = d:GetFullName() .. " [" .. d.ClassName .. "] " .. at(d)
-            if (d:IsA("LocalScript") or d:IsA("ModuleScript")) and not seen[d] then seen[d] = true src(d, "di dalam SkillCheckPromptGui") end
-        end
-    else
-        out[#out + 1] = "SkillCheckPromptGui ga ketemu (jalankan dump pas lagi repair)"
-    end
-    if getconnections and action then
-        for _, sig in ipairs({action.MouseButton1Down, Line and Line:GetPropertyChangedSignal("Rotation") or nil}) do
-            for _, c in ipairs(getconnections(sig)) do
-                local ok, sc = pcall(function() return getfenv(c.Function).script end)
-                if ok and typeof(sc) == "Instance" and not seen[sc] then seen[sc] = true src(sc, "terhubung ke input/jarum") end
-            end
-        end
-    end
-    local ok = appendfile and pcall(appendfile, JH.dir("log") .. "skillcheck_dump.txt", table.concat(out, "\n") .. "\n")
-    notify(ok and "Dump disimpan: jin_log/skillcheck_dump.txt" or "Dump gagal (executor ga punya appendfile)")
-end
 do local function parryInit()
     S.parry = {on = false, aggr = false, dist = 14, last = 0, busy = false, method = 2, hitOnly = false, circle = false, color = Color3.fromRGB(170, 0, 255), detect = false, learn = true, pre = false, hitDot = 0.55, block = 0, cdLo = 0, nl = 0, face = false, human = true, earlyK = 0.043}
     local PARRY_DEBUG = false
