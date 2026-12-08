@@ -3032,6 +3032,7 @@ do local function parryInit()
     S.parry.match, S.parry.delayOff = true, 0
     S.parry.lunge, S.parry.lungeHand, S.parry.nearIgnore = true, 2.5, 6
     S.parry.notifFail = true
+    S.parry.late, S.parry.faceDot = true, 0.7
     S.parry.circle = true
     S.parry.circShow = 60
     cPar:Slider("PAR_Zone", "Jarak zona parry", 4, 25, 14, 1, function(v) S.parry.dist = v end, "m")
@@ -3044,6 +3045,8 @@ do local function parryInit()
     local cParX = tSurv:Group("Auto parry - lanjutan", 2)
     cParX:Toggle("PAR_Match", "Killer Matchup", true, function(v) S.parry.match = v end)
     cParX:Toggle("PAR_Bait", "Anti rege bait", true, function(v) S.parry.baitCheck = v end)
+    cParX:Toggle("PAR_Late", "Pantau ayunan yg mulai di luar zona", true, function(v) S.parry.late = v end)
+    cParX:Slider("PAR_Face", "Killer harus ngadep (dot)", 0.3, 0.95, 0.7, 0.05, function(v) S.parry.faceDot = v end)
     cParX:Slider("PAR_LungeHand", "Jangkauan tangan killer", 0, 6, 2.5, 0.5, function(v) S.parry.lungeHand = v end, "m")
     cParX:Slider("PAR_NearIgnore", "Abaikan halangan jika dekat", 0, 12, 6, 1, function(v) S.parry.nearIgnore = v end, "m")
     cParX:Toggle("PAR_Log", "Catat log parry (debug)", false, function(v) PARRY_LOG = v end)
@@ -3591,7 +3594,8 @@ do local function parryInit()
         end)
         if PARRY_LOG or PARRY_DEBUG then plog("FIRE", reason, "id", id, "| sejak anim mulai", P.animT and ("%.3fs"):format(t0 - P.animT) or "-", "| ping", pcall(function() return lp:GetNetworkPing() end) and ("%.3f"):format(lp:GetNetworkPing()) or "?", "| char:", attrDump(ch)) end
     end
-    local function fireDelayed(reason, k, id, dly)
+    -- chk (opsional): fungsi cek ulang yang dipanggil tepat sebelum nembak; return false, alasan = batal (anti rege bait)
+    local function fireDelayed(reason, k, id, dly, chk)
         if dly <= 0.004 then return tryFire(reason, k, id) end
         local tq = os.clock()
         task.delay(dly, function()
@@ -3599,6 +3603,15 @@ do local function parryInit()
             if not (running and P.on and k.hrp.Parent) then return end
             if (P.lastHitT or 0) > tq then return end
             if os.clock() - (P.firedT or 0) < 0.35 then return end
+            if chk then
+                local okC, whyC = chk()
+                if not okC then
+                    P.why, P.whyT = whyC, os.clock()
+                    P.whyK, P.whyKT = whyC, P.whyT
+                    plog("SKIP pas mau nembak", id, "|", whyC)
+                    return
+                end
+            end
             tryFire(reason, k, id)
         end)
     end
@@ -3700,6 +3713,113 @@ do local function parryInit()
         local d = Vector3.new(up.X - kp.X, 0, up.Z - kp.Z).Magnitude
         local dot = aimDot(aimOf(k), kp, up)
         return d <= kZone(k) and (dot >= P.hitDot or d <= 2.5), d, dot
+    end
+    -- ===== Geometri ayunan + pantau ayunan yang mulai di luar zona =====
+    -- swingFacing: killer harus ngadep kita (arah kamera/lunge) DAN garis lunge-nya lewat badan kita.
+    -- Dempet (<= FACE_NEAR stud) dilonggarin karena tangan killer masih nyampe dari samping.
+    -- Posisi kita dimajuin LUNGE_LEAD dtk (pakai yang lebih pas) biar lari menyamping ga salah dibilang "ga ngadep".
+    local FACE_NEAR, HOLD_MARGIN = 3, 0.06
+    local function swingFacing(k, hrp)
+        local P = S.parry
+        local kp, tp = k.hrp.Position, hrp.Position
+        local d = Vector3.new(tp.X - kp.X, 0, tp.Z - kp.Z).Magnitude
+        if d <= FACE_NEAR then return true, d, 1, 0 end
+        local uv = hrp.AssemblyLinearVelocity
+        local tpp = tp + Vector3.new(uv.X, 0, uv.Z) * LUNGE_LEAD
+        local aim = aimOf(k)
+        local dot, miss = aimDot(aim, kp, tp), rayMiss(k, tp)
+        local dotP, missP = aimDot(aim, kp, tpp), rayMiss(k, tpp)
+        if missP < miss then dot, miss = dotP, missP end
+        local tol = (P.lungeHand or 2.5) + LUNGE_BODY
+        return dot >= (P.faceDot or 0.7) and miss <= tol, d, dot, miss
+    end
+    -- ayunan dibatalin killer = track berhenti jauh sebelum selesai (ciri rege bait). Track tanpa Length dilewat.
+    local function animCancelled(tr, t0)
+        local okP, playing = pcall(function() return tr.IsPlaying end)
+        if not okP or playing then return false end
+        local L = tr.Length
+        return L > 0.3 and os.clock() - t0 < L * 0.5
+    end
+    -- delay sebelum nembak: minimal delay matchup (kDelayAt). Kalau jeda anim->hit udah kebaca (lagPredict / rata2 idLag),
+    -- ditahan sampai mepet (hit - latensi parry - margin) biar killer yang muter kamera / batalin ayunan ga sempat nipu. Max 0.35 dtk.
+    local function holdDelay(k, id, dStart, t0)
+        local P = S.parry
+        local base = kDelayAt(k, dStart)
+        if not P.baitCheck or dStart <= 6 then return base end
+        local lag = lagPredict(id, dStart)
+        if not lag then
+            local lg = idLag[id]
+            if lg and lg.n >= 2 then lag = lg.sum / lg.n end
+        end
+        if not lag then return base end
+        local png = 0
+        pcall(function() png = lp:GetNetworkPing() end)
+        local need = math.min(png, 0.25) + startupEst()
+        local dly = (t0 + lag - need - HOLD_MARGIN) - os.clock()
+        return math.max(base, math.min(dly, 0.35))
+    end
+    -- cek ulang tepat sebelum parry ditekan
+    local function baitChk(k, tr, t0)
+        return function()
+            local P = S.parry
+            if not P.baitCheck then return true end
+            if tr and animCancelled(tr, t0) then return false, "ayunan dibatalin killer (anim berhenti) = rege bait" end
+            local c = lp.Character
+            local h = c and c:FindFirstChild("HumanoidRootPart")
+            if not (h and k.hrp.Parent) then return false, "karakter ga ada" end
+            if killerStunned(k) then return false, "killer lagi stun" end
+            local okF, dF, dotF, missF = swingFacing(k, h)
+            if not okF then return false, ("killer ga ngadep pas mau nembak (dot %.2f, jalur meleset %.1fm) = rege bait"):format(dotF, missF) end
+            if dF > kZone(k) + 2 then return false, ("killer ngejauh (%.1fm > zona %.1fm)"):format(dF, kZone(k)) end
+            return true
+        end
+    end
+    -- ayunan yang mulai di luar zona / belum ngadep: dipantau tiap frame selama anim jalan; begitu killer masuk zona + ngadep kita
+    -- + jalur lunge ga ketutup -> tembak. Batal kalau kena hit, killer stun, anim dibatalin, atau lewat waktu hit (jeda anim->hit kebaca).
+    local function watchSwing(k, tr, id, t0, kp0, why0)
+        local P = S.parry
+        P.watchTok = (P.watchTok or 0) + 1
+        local tok = P.watchTok
+        P.why, P.whyT = why0, os.clock()
+        plog("WATCH mulai", id, "|", why0)
+        task.spawn(function()
+            local function stop(w)
+                local P2 = S.parry
+                if P2.watchTok ~= tok then return end
+                P2.why, P2.whyT = w, os.clock()
+                P2.whyK, P2.whyKT = w, P2.whyT
+                plog("WATCH selesai", id, "|", w)
+            end
+            while running do
+                task.wait()
+                local P2 = S.parry
+                local now = os.clock()
+                if P2.watchTok ~= tok or not P2.on or not P2.late or not k.hrp.Parent then return end
+                if now - t0 > 0.9 then return stop("ayunan selesai, killer ga masuk zona / ga ngadep (dilewat)") end
+                if (P2.lastHitT or 0) > t0 or now - (P2.firedT or 0) < 0.35 then return end
+                if killerStunned(k) then return stop("killer lagi stun") end
+                if P2.baitCheck and animCancelled(tr, t0) then return stop("ayunan dibatalin killer sebelum masuk zona = rege bait") end
+                local c = lp.Character
+                local h = c and c:FindFirstChild("HumanoidRootPart")
+                if not h then return end
+                local dS = (h.Position - kp0).Magnitude
+                local lag = lagPredict(id, dS)
+                if not lag then
+                    local lg = idLag[id]
+                    if lg and lg.n >= 2 then lag = lg.sum / lg.n end
+                end
+                if lag and now > t0 + lag + 0.12 then return stop(("hit harusnya udah lewat (jeda %.2fs), parry bakal telat"):format(lag)) end
+                local d = (h.Position - k.hrp.Position).Magnitude
+                if d <= kZone(k) then
+                    local okF, dF, dotF, missF = swingFacing(k, h)
+                    if okF and not (P2.lunge and lungeVerdict(k, h)) and (targetsUs(k, h)) then
+                        plog("WATCH masuk zona", id, ("| %.1fm (zona %.1f) | dot %.2f | jalur meleset %.1fm | +%.3fs sejak anim mulai"):format(d, kZone(k), dotF, missF, now - t0))
+                        fireDelayed("ayunan (masuk zona)", k, id, holdDelay(k, id, dS, t0), baitChk(k, tr, t0))
+                        return
+                    end
+                end
+            end
+        end)
     end
     local hooked = setmetatable({}, {__mode = "k"})
     local hookedChar = setmetatable({}, {__mode = "k"})
@@ -3835,6 +3955,7 @@ do local function parryInit()
             local base = kZone(k)
             local reach = base
             local why
+            local outside = false -- ayunan mulai di luar zona -> dipantau (watchSwing) kalau P.late
             if NOT_SWING[id] then why = "anim recovery, bukan serangan"
             elseif not (known or (P.detect and looksLikeSwing(tr))) then why = "serangan belum dikenal"
             elseif nopar[id] then why = "serangan ini ga bisa di-parry"
@@ -3843,9 +3964,10 @@ do local function parryInit()
             elseif not known and not (k.char:GetAttribute("IsChasing") and k.char:GetAttribute("ChaseTargetUserId") == lp.UserId) then
                 why = "tebakan: killer ga lagi ngejar kita"
             elseif killerStunned(k) then why = "killer lagi stun (ga bisa nyerang)"
-            elseif d > reach then why = ("killer %.0fm, di luar jarak (reach %.0fm)"):format(d, reach) P.lastSkip = {id = id, t = os.clock(), d = d}
+            elseif d > reach and not P.late then why = ("killer %.0fm, di luar jarak (reach %.0fm)"):format(d, reach) P.lastSkip = {id = id, t = os.clock(), d = d}
             else
-                local lwhy, linfo = lungeVerdict(k, hrp)
+                local lwhy, linfo
+                if d > reach then outside = true else lwhy, linfo = lungeVerdict(k, hrp) end
                 if linfo then plog("LUNGE ayunan", id, "|", linfo, "->", lwhy and ("SKIP: " .. lwhy) or "ok") end
                 if PARRY_LOG or PARRY_DEBUG then
                     -- diagnostik: atribut killer (nyari atribut lunge) sekali per killer, + ukur seberapa jauh killer beneran maju
@@ -3854,7 +3976,7 @@ do local function parryInit()
                         P.kAttrSeen[k.char] = true
                         plog("KILLER ATTR", killerKey(k), attrDump(k.char))
                     end
-                    if not lwhy then
+                    if not lwhy and not outside then
                         task.spawn(function()
                             local kp0 = k.hrp.Position
                             local d0m = (hrp.Position - kp0).Magnitude
@@ -3883,6 +4005,10 @@ do local function parryInit()
             if why then
                 P.why, P.whyT = why, os.clock()
                 if known then P.whyK, P.whyKT = why, os.clock() plog("SKIP anim", id, "|", why) end
+                return
+            end
+            if outside then
+                watchSwing(k, tr, id, nowT, k.hrp.Position, ("ayunan mulai di luar zona (%.0fm > %.0fm), dipantau sampai masuk zona"):format(d, reach))
                 return
             end
             local reason = known and "ayunan" or "ayunan (tebakan)"
@@ -3934,6 +4060,20 @@ do local function parryInit()
                     plog("SKIP anim", id, ("| arah kamera dot %.2f < min %.2f (anti rege bait jalur ayun) | %.1fm"):format(dot2, P2.swingDot, d2))
                     return
                 end
+                if P2.baitCheck then
+                    local okF, dF, dotF, missF = swingFacing(k, h2)
+                    if not okF then
+                        local wy = ("killer ga ngadep kita (dot %.2f < %.2f / jalur meleset %.1fm)"):format(dotF, P2.faceDot or 0.7, missF)
+                        if P2.late then
+                            watchSwing(k, tr, id, nowT, k.hrp.Position, wy .. ", dipantau")
+                        else
+                            P2.why, P2.whyT = wy, os.clock()
+                            P2.whyK, P2.whyKT = wy, P2.whyT
+                            plog("SKIP anim", id, "|", wy)
+                        end
+                        return
+                    end
+                end
                 if P2.hitOnly and not ok2 then
                     P2.why, P2.whyT = ("ayunan diprediksi meleset (d %.1f > %.1f / dot %.2f)"):format(d2, kZone(k), dot2), os.clock()
                     P2.whyK, P2.whyKT = P2.why, P2.whyT
@@ -3953,7 +4093,7 @@ do local function parryInit()
                         return
                     end
                 end
-                fireDelayed(reason, k, id, kDelayAt(k, d2))
+                fireDelayed(reason, k, id, holdDelay(k, id, d2, nowT), baitChk(k, tr, nowT))
             end
             if EVAL_DELAY > 0 then task.delay(EVAL_DELAY, evalFire) else evalFire() end
         end))
