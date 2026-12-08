@@ -5534,12 +5534,13 @@ do
         return nil
     end
     -- true kalau lintasan tombak (parabola) ga nabrak dinding sampai waktu tEnd
-    local function pathClear(spawn, v0, tEnd)
+    -- `from` = posisi kamera: cast pertama game (ProjectileVisualsClient LastCastPosition = CameraOrigin) mulai dari kamera, bukan dari titik spawn (+3 stud)
+    local function pathClear(spawn, v0, tEnd, from)
         local ex = {}
         for _, p in ipairs(Players:GetPlayers()) do
             if p.Character then ex[#ex + 1] = p.Character end
         end
-        local prev = spawn
+        local prev = from or spawn
         local steps = math.max(math.ceil(tEnd / 0.1), 1)
         for i = 1, steps do
             local t = math.min(i * 0.1, tEnd)
@@ -5629,7 +5630,7 @@ do
                         if why ~= "tembok" then why = "lama" end
                     else
                         local origin = camO + sol.dir * SPAWN
-                        if pierce or pathClear(origin, sol.dir * speed, t) then
+                        if pierce or pathClear(origin, sol.dir * speed, t, camO) then
                             return sol.dir, t, arcIdx
                         end
                         why = "tembok"
@@ -8332,9 +8333,11 @@ task.spawn(function()
 end)
 local arLast, arBase, arRatio
 pcall(function() RS:UnbindFromRenderStep("JinBoxESP") end)
-RS:BindToRenderStep("JinBoxESP", Enum.RenderPriority.Last.Value, function(dt) pcall(S.box.render, dt) end) -- setelah kamera + semua RenderStepped, biar proyeksi ga telat 1 frame (sumber geter)
+RS:BindToRenderStep("JinBoxESP", Enum.RenderPriority.Last.Value, function(dt) local t0 = RS.prof.on and os.clock() pcall(S.box.render, dt) if t0 then RS.prof.add("box.render", t0) end end) -- setelah kamera + semua RenderStepped, biar proyeksi ga telat 1 frame (sumber geter)
 track(RS.RenderStepped:Connect(function(dt)
+    local pt0 = RS.prof.on and os.clock()
     pcall(updateCone)
+    if pt0 then RS.prof.add("updateCone", pt0) end
     fpsAcc, fpsN = fpsAcc + dt, fpsN + 1
     local c = workspace.CurrentCamera
     if c and S.fov.on then
@@ -8396,7 +8399,7 @@ function cleanup()
     pcall(function() gui:Destroy() end)
     getgenv().JinHub = nil
 end
-getgenv().JinHub = {Unload = cleanup, Refresh = refreshDash}
+getgenv().JinHub = {Unload = cleanup, Refresh = refreshDash, Prof = RS.prof} -- Prof: dibaca jin_perf_test.lua (ukur waktu fitur)
 end
 loadConfig()
 loading = false
