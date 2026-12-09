@@ -3052,12 +3052,16 @@ do local function parryInit()
     S.parry.late, S.parry.faceDot = true, 0.7
     S.parry.circle = true
     S.parry.circShow = 60
+    S.parry.order, S.parry.orderSlack, S.parry.lead = true, 2.0, 0.03
     -- Semua penyetelan manual dibuang: jarak zona = panjang lunge killer (atribut) / zona bawaan, waktu tembak dihitung otomatis
     -- dari jeda anim->hit yang dipelajari + ping + startup parry, arah = jalur lunge killer. Tinggal nyalain.
     local stLbl = cPar:Label("Status: OFF")
     cPar:Toggle("PAR_Notif", "Notif kalau parry gagal", true, function(v) S.parry.notifFail = v end)
     cPar:Toggle("PAR_Circle", "Garis zona parry", true, function(v) S.parry.circle = v end,
         {id = "PAR_CircleCol", default = S.parry.color, cb = function(c) S.parry.color = c end})
+    cPar:Toggle("PAR_Order", "Urutan target (paling dekat killer)", true, function(v) S.parry.order = v end)
+    cPar:Slider("PAR_Lead", "Anti telat: tembak lebih awal", 0, 120, 30, 5, function(v) S.parry.lead = v / 1000 end, "ms")
+    cPar:Label("Urutan: kalau lagi ngumpul, parry jalan kalau lo yang paling dekat ke killer (atau selisihnya tipis), walau killer 'ngejar' orang lain. Anti telat: parry ditembak lebih awal segini ms, ping dihitung dari puncak terakhir biar ga telat pas ping naik.")
     local cParX = tSurv:Group("Auto parry - lanjutan", 2)
     cParX:Toggle("PAR_Log", "Catat log parry (debug)", false, function(v) PARRY_LOG = v end)
 
@@ -3352,6 +3356,18 @@ do local function parryInit()
         ["127096285501517"] = "Katana/Enten", ["123307242865945"] = "Fish/Fih", ["81793464499285"] = "Watcher/StopWatch",
     }
     local skinStats = {}
+    -- Ping buat hitung waktu tembak: ambil yang paling gede dari ping sekarang, rata-rata (EMA), dan 60% puncak 3 dtk terakhir.
+    -- Lonjakan ping sesaat ga bikin parry telat (dulu cuma pakai ping sesaat). Ping Roblox = satu arah, sama kayak sebelumnya.
+    local PINGST = {ema = nil, peak = 0, peakT = 0}
+    local function pingEst()
+        local p = 0
+        pcall(function() p = lp:GetNetworkPing() end)
+        p = math.min(p, 0.25)
+        local now = os.clock()
+        PINGST.ema = PINGST.ema and (PINGST.ema * 0.8 + p * 0.2) or p
+        if p >= PINGST.peak or now - PINGST.peakT > 3 then PINGST.peak, PINGST.peakT = p, now end
+        return math.min(0.25, math.max(p, PINGST.ema, PINGST.peak * 0.6))
+    end
     local function startupEst()
         local st = skinStats[S.parry.fireSkin or ""]
         if st and (st.nNP or 0) >= 1 then return math.min(math.max(st.sumNP / st.nNP, 0.03), 0.2) end
@@ -3719,8 +3735,53 @@ do local function parryInit()
         return math.sqrt(math.max(0, v.Magnitude * v.Magnitude - along * along)), along
     end
     local AIM_MIN, AIM_MARGIN = 0.55, 0.15
+    -- Urutan target: semua survivor yang ada di jalur lunge killer diurutin dari yang PALING DEKAT ke killer.
+    -- Return: urutan kita (nil = kita di luar jalur), daftar urut. Dipakai buat nentuin parry atau enggak pas lagi ngumpul.
+    local ORDER_NEAR = 3
+    local function threatOrder(k, hrp)
+        local P = S.parry
+        local kp, aim = k.hrp.Position, aimOf(k)
+        local zone = kZone(k)
+        local list, myIdx = {}, nil
+        local function add(name, h, me)
+            local d = (h.Position - kp).Magnitude
+            if d > zone + 6 then return end
+            local tol = (P.lungeHand or 2.5) + LUNGE_BODY + 0.06 * d
+            local inPath = d <= ORDER_NEAR or (aimDot(aim, kp, h.Position) > 0 and rayMiss(k, h.Position) <= tol)
+            if inPath then list[#list + 1] = {name = name, d = d, me = me} end
+        end
+        add("kamu", hrp, true)
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl ~= lp and roleOf(pl) ~= "killer" and not isSpectator(pl) then
+                local c = pl.Character
+                local h = c and c:FindFirstChild("HumanoidRootPart")
+                local hm = c and c:FindFirstChildOfClass("Humanoid")
+                if h and hm and hm.Health > 0 and not c:GetAttribute("Knocked") then add(pl.DisplayName, h, false) end
+            end
+        end
+        table.sort(list, function(a, b) return a.d < b.d end)
+        for i, e in ipairs(list) do if e.me then myIdx = i break end end
+        return myIdx, list
+    end
+    -- true = kita termasuk yang kena duluan: urutan #1, atau selisih jarak ke yang paling dekat <= 2 stud (tangan killer bisa nyampe dua-duanya)
+    local function orderOK(k, hrp)
+        local P = S.parry
+        local rk, list = threatOrder(k, hrp)
+        P.rank, P.rankT = rk and {i = rk, n = #list} or nil, os.clock()
+        if not rk then return false, nil, list end
+        if rk == 1 then return true, rk, list end
+        if list[rk].d - list[1].d <= (P.orderSlack or 2.0) then return true, rk, list end
+        return false, rk, list
+    end
     local function targetsUs(k, hrp)
         if k.char:GetAttribute("IsChasing") and k.char:GetAttribute("ChaseTargetUserId") == lp.UserId then return true end
+        if S.parry.order then
+            local okO, rk, list = orderOK(k, hrp)
+            if okO then return true end
+            if rk then
+                return false, ("urutan #%d dari %d: %s lebih dekat ke killer (%.1fm vs %.1fm)"):format(rk, #list, list[1].name, list[1].d, list[rk].d)
+            end
+        end
         local aim, kp = aimOf(k), k.hrp.Position
         local mine = aimDot(aim, kp, hrp.Position)
         local dMine0 = (hrp.Position - kp).Magnitude
@@ -3814,9 +3875,7 @@ do local function parryInit()
     local function holdDelay(k, id, dStart, t0)
         local P = S.parry
         local lag, src = lagModel(id, dStart)
-        local png = 0
-        pcall(function() png = lp:GetNetworkPing() end)
-        local need = math.min(png, 0.25) + startupEst()
+        local need = pingEst() + startupEst() + (P.lead or 0)
         local dly = (t0 + lag - need - holdMargin(src)) - os.clock()
         plog("HOLD", id, ("| d %.1f | jeda-hit %.3f (%s) | need %.3f | margin %.3f | tunggu %.3f"):format(dStart, lag, src, need, holdMargin(src), math.max(0, math.min(dly, 0.4))))
         return math.max(0, math.min(dly, 0.4))
@@ -3969,7 +4028,7 @@ do local function parryInit()
                 if d > zoneE then whyE = ("ancang-ancang tapi killer %.0fm (> zona %.0fm)"):format(d, zoneE)
                 elseif lwE then whyE = "ancang-ancang tapi " .. lwE
                 elseif P.rayGate and missE > P.rayTol * 1.5 and d > P.rayMinD then whyE = ("ancang-ancang tapi garis bidik meleset %.1fm (toleransi %.1f x1.5)"):format(missE, P.rayTol)
-                elseif not (chasingUs or d <= 10) then whyE = ("ancang-ancang tapi killer ga ngejar kita (%.0fm)"):format(d)
+                elseif not (chasingUs or d <= 10 or (P.order and orderOK(k, hrp))) then whyE = ("ancang-ancang tapi killer ga ngejar kita (%.0fm)"):format(d)
                 elseif killerStunned(k) then whyE = "ancang-ancang tapi killer lagi stun"
                 elseif nowE - (P.lastHitT or 0) < 0.3 then whyE = "ancang-ancang tapi baru abis hit"
                 elseif P.lateSkip and hitInE < needE - 0.03 then whyE = ("ancang-ancang tapi pasti telat: ancang->hit ~%.2fs < latensi parry %.2fs (dagger dihemat)"):format(hitInE, needE) end
@@ -3981,10 +4040,7 @@ do local function parryInit()
                     fireDelayed("ancang-ancang", k, id, kDelay(k))
                     return
                 end
-                local ping = 0
-                pcall(function() ping = lp:GetNetworkPing() end)
-                ping = math.min(ping, 0.25)
-                local lead = math.min(startupEst() + ping, 0.5)
+                local lead = math.min(startupEst() + pingEst() + (P.lead or 0), 0.5)
                 local K = (P.earlyKs and P.earlyKs[id]) or EARLY_ANIMS[id]
                 local tFire = nowE + math.max(0, K * d - lead)
                 local d0 = d
@@ -4024,7 +4080,7 @@ do local function parryInit()
             elseif nopar[id] then why = "serangan ini ga bisa di-parry"
             elseif not known and nowT - (P.lastHitT or 0) < 0.6 then why = "tebakan: baru abis hit (anim recovery)"
             elseif not known and (k.char:GetAttribute("IsCarrying") or k.char:GetAttribute("Immobile") or k.char:GetAttribute("IsStunned")) then why = "tebakan: killer lagi bawa / ga gerak / stun"
-            elseif not known and not (k.char:GetAttribute("IsChasing") and k.char:GetAttribute("ChaseTargetUserId") == lp.UserId) then
+            elseif not known and not (k.char:GetAttribute("IsChasing") and k.char:GetAttribute("ChaseTargetUserId") == lp.UserId) and not (P.order and orderOK(k, hrp)) then
                 why = "tebakan: killer ga lagi ngejar kita"
             elseif killerStunned(k) then why = "killer lagi stun (ga bisa nyerang)"
             elseif d > reach and not P.late then why = ("killer %.0fm, di luar jarak (reach %.0fm)"):format(d, reach) P.lastSkip = {id = id, t = os.clock(), d = d}
@@ -4359,6 +4415,8 @@ do local function parryInit()
             local lgL = lungeLen(nkk)
             lgS = lgL and (" | lunge %.1fm"):format(lgL) or " | lunge ? (pakai zona lama)"
         end
+        if P.order and P.rank and os.clock() - (P.rankT or 0) < 3 then lgS = lgS .. (" | urutan #%d/%d"):format(P.rank.i, P.rank.n) end
+        if P.circle and P.ringWhy then lgS = lgS .. " | zona mati: " .. P.ringWhy end
         render(nd < math.huge and ("Status: siap | killer terdekat %.0fm%s%s"):format(nd, (P.match and nkk) and (" (" .. killerKey(nkk) .. ")") or "", lgS) or "Status: siap | ga ada killer")
     end
     task.spawn(function()
@@ -4370,18 +4428,28 @@ do local function parryInit()
         end
     end)
     local RING_MAX, DASH_W, DASH_H = 64, 0.3, 0.12
-    local ring = {folder = Instance.new("Folder"), pool = {}, act = {}, cfs = {}, n = 0, len = 0, a = 0, hot = 0,
-        near = false, inZone = false, spin = 0, tr = -1, col = nil}
-    ring.folder.Name = tostring(math.random(1000000, 9999999))
-    S.parryCircle = ring.folder
-    for i = 1, RING_MAX do
-        local p = Instance.new("Part")
-        p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
-        p.Material = Enum.Material.Neon
-        p.Transparency = 1
-        p.Size = Vector3.new(1, DASH_H, DASH_W)
-        ring.pool[i] = p
+    local ring = {folder = nil, pool = {}, act = {}, cfs = {}, n = 0, len = 0, a = 0, hot = 0,
+        near = false, inZone = false, spin = 0, tr = -1, col = nil, err = 0}
+    -- Bangun (atau bangun ulang) folder + pool. Dipanggil lagi otomatis kalau game ngehapus (Destroy) folder/part-nya
+    -- (mis. pas ganti match / ganti kamera), karena part yang udah di-Destroy ga bisa dipakai lagi -> dulu zona ilang selamanya habis match pertama.
+    local function ringBuild()
+        local old = ring.folder
+        ring.folder = Instance.new("Folder")
+        ring.folder.Name = tostring(math.random(1000000, 9999999))
+        S.parryCircle = ring.folder
+        ring.pool, ring.act, ring.cfs = {}, {}, {}
+        ring.n, ring.len, ring.tr, ring.col = 0, 0, -1, nil
+        for i = 1, RING_MAX do
+            local p = Instance.new("Part")
+            p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+            p.Material = Enum.Material.Neon
+            p.Transparency = 1
+            p.Size = Vector3.new(1, DASH_H, DASH_W)
+            ring.pool[i] = p
+        end
+        if old then pcall(function() old:Destroy() end) end
     end
+    ringBuild()
     local function ringCount(n)
         ring.n, ring.len, ring.tr, ring.col = n, 0, -1, nil
         ring.act, ring.cfs = {}, {}
@@ -4389,11 +4457,12 @@ do local function parryInit()
             local p = ring.pool[i]
             if i <= n then
                 ring.act[i] = p
-                p.Parent = ring.folder
+                if not pcall(function() p.Parent = ring.folder end) then ringBuild() return false end
             else
-                p.Parent = nil
+                pcall(function() p.Parent = nil end)
             end
         end
+        return true
     end
     local ringKs, ringT, ringSelfK = {}, 0, false
     -- circle is visual only: radius = zona nearest killer (dist + BonusDist), auto parry hitung sendiri lewat kZone()
@@ -4411,13 +4480,17 @@ do local function parryInit()
             end
             local r = P.circR or P.dist
             local want = false
-            if P.circle and not S.lobby and hum.Health > 0 and S.awake("dagger") then
-                local now = os.clock()
-                if now - ringT > 0.12 then
-                    ringT = now
-                    ringSelfK = roleOf(lp) == "killer"
-                    ringKs = getKillers()
-                end
+            local now0 = os.clock()
+            if P.circle and now0 - ringT > 0.12 then
+                ringT = now0
+                ringSelfK = roleOf(lp) == "killer"
+                ringKs = getKillers()
+            end
+            -- flag lobby cuma dipercaya kalau emang ga ada killer (flag-nya bisa nyangkut di awal match kedua)
+            local lobbyHide = S.lobby and #ringKs == 0
+            local gate = P.circle and not lobbyHide and hum.Health > 0 and S.awake("dagger")
+            P.ringWhy = (P.circle and not gate) and (lobbyHide and "lobby" or (hum.Health <= 0 and "mati" or "item bukan dagger")) or nil
+            if gate then
                 if not ringSelfK then
                     local nd, p0, nk = math.huge, hrp.Position, nil
                     for _, k in ipairs(ringKs) do
@@ -4444,9 +4517,13 @@ do local function parryInit()
                 if ring.folder.Parent then ring.folder.Parent = nil end
                 return
             end
-            if ring.folder.Parent ~= cam then ring.folder.Parent = cam end
+            if ring.folder.Parent ~= cam then
+                if not pcall(function() ring.folder.Parent = cam end) then ringBuild() return end
+            end
             local n = math.clamp(math.floor(r * 2.6 + 0.5), 20, RING_MAX)
-            if n ~= ring.n then ringCount(n) end
+            if n ~= ring.n or (ring.act[1] and ring.act[1].Parent ~= ring.folder) then
+                if not ringCount(n) then return end
+            end
             local act, cfs = ring.act, ring.cfs
             ring.hot = ring.hot + ((ring.inZone and want) and 1 - ring.hot or -ring.hot) * math.min(1, dt * 8)
             local e = ring.a * ring.a * (3 - 2 * ring.a)
@@ -4478,9 +4555,15 @@ do local function parryInit()
                 for i = 1, n do act[i].CFrame = cfs[i] end
             end
         end)
-        if not okR and not ring.warned then
-            ring.warned = true
-            warn("[jin] garis zona parry error: " .. tostring(errR))
+        if okR then
+            ring.err = 0
+        else
+            ring.err = ring.err + 1
+            if ring.err >= 3 then ring.err = 0 ringBuild() end -- error berulang: bangun ulang total
+            if not ring.warned then
+                ring.warned = true
+                warn("[jin] garis zona parry error: " .. tostring(errR))
+            end
         end
     end))
 end parryInit() end
@@ -6236,13 +6319,35 @@ xpcall(function()
         return false
     end
 
+    -- Survivor yang lagi di-hook / down (Knocked) / digendong / ga bisa gerak (Immobile) ga boleh jadi target aimlock manapun
+    -- (Hidden lock + Aimlock basic attack). Atribut IsHooked / Knocked / Immobile sama kayak yang dipakai Silent Veil; sisanya
+    -- dicek lewat survivorState (deteksi state yang sama dipakai ESP: atribut hook/downed/carried/crawl + anim hang/crawl).
+    -- Hasil di-cache 0,2 dtk per pemain biar ga berat (dipanggil tiap frame pas lock jalan).
+    HL.skipCache = setmetatable({}, {__mode = "k"})
+    function HL.skip(pl, ch, hum, hrp)
+        local now = os.clock()
+        local c = HL.skipCache[pl]
+        if c and c.ch == ch and now - c.t < 0.2 then return c.bad, c.why end
+        local bad, why = false, nil
+        if ch:GetAttribute("IsHooked") == true or pl:GetAttribute("IsHooked") == true then bad, why = true, "di-hook"
+        elseif ch:GetAttribute("Knocked") == true or pl:GetAttribute("Knocked") == true then bad, why = true, "down"
+        elseif ch:GetAttribute("Immobile") == true then bad, why = true, "ga bisa gerak (digendong / di-hook)"
+        else
+            local ok, key = pcall(survivorState, pl, ch, hum, hrp, {})
+            if ok and key == "hooked" then bad, why = true, "di-hook"
+            elseif ok and key == "knocked" then bad, why = true, "down / digendong" end
+        end
+        HL.skipCache[pl] = {t = now, ch = ch, bad = bad, why = why}
+        return bad, why
+    end
     local function hlSurvivorHrp(pl, origin, range)
         if not pl or pl == lp then return nil end
         local ch = pl.Character
         if not ch or isSpectator(pl) or roleOf(pl) == "killer" then return nil end
         local hum = ch:FindFirstChildOfClass("Humanoid")
         local hrp = ch:FindFirstChild("HumanoidRootPart")
-        if not (hum and hrp) or hum.Health <= 0 or ch:GetAttribute("Knocked") == true then return nil end
+        if not (hum and hrp) or hum.Health <= 0 then return nil end
+        if HL.skip(pl, ch, hum, hrp) then return nil end
         if (hrp.Position - origin).Magnitude > range then return nil end
         return hrp
     end
@@ -6296,6 +6401,7 @@ xpcall(function()
         end
         local tch = HL.target and HL.target.Character
         local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
+        if thrp and not hlSurvivorHrp(HL.target, hrp.Position, math.huge) then thrp = nil end -- target kena hook/down pas lagi lock -> cari ulang
         if not thrp then
             HL.target = hlPick(hrp.Position, cam.CFrame.LookVector)
             return
@@ -6556,7 +6662,8 @@ xpcall(function()
         local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
         local tch = BA.target and BA.target.Character
         local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
-        if not (running and BA.on and cam and hrp and thrp) or HL.bound or os.clock() >= BA.untilT then
+        if not (running and BA.on and cam and hrp and thrp) or HL.bound or os.clock() >= BA.untilT
+            or not hlSurvivorHrp(BA.target, hrp.Position, math.huge) then -- target kena hook/down pas lagi lock -> lepas
             if BA.log and cam and hrp and thrp and BA.startT > 0 then
                 KE.ba.logf("END", BA.src, "| sudut kamera->target", ("%.1f"):format(KE.ba.flatDeg(cam.CFrame.LookVector, thrp.Position - hrp.Position)),
                     "| sudut badan->target", ("%.1f"):format(KE.ba.flatDeg(hrp.CFrame.LookVector, thrp.Position - hrp.Position)))
