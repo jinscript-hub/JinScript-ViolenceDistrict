@@ -1854,7 +1854,7 @@ sideOpen = false
 HEAD = 40
 PADL, PADR = 14, 14
 local SIZES = {Kecil = 0.7, Sedang = 0.85, Besar = 1.0, Jumbo = 1.15}
-local RATIOS = {["4:3"] = {500, 375}, ["16:10"] = {560, 350}, ["16:9"] = {600, 338}, ["21:9"] = {680, 291}}
+local RATIOS = {["4:3"] = {560, 420}, ["16:10"] = {640, 400}, ["16:9"] = {688, 387}, ["21:9"] = {770, 330}}
 curSize, curRatio = "Sedang", "16:9"
 local function layoutScale()
     local r = RATIOS[curRatio]
@@ -2133,11 +2133,11 @@ local function addTab(name, iconKey, single)
         vlist(c1, 8)
         colList = {c1}
     else
-        vlist(cols, 8, Enum.FillDirection.Horizontal)
-        local c1 = new("Frame", {Size = UDim2.new(0.5, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1}, cols)
-        vlist(c1, 10)
-        local c2 = new("Frame", {Size = UDim2.new(0.5, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2}, cols)
-        vlist(c2, 10)
+        vlist(cols, 14, Enum.FillDirection.Horizontal)
+        local c1 = new("Frame", {Size = UDim2.new(0.5, -7, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1}, cols)
+        vlist(c1, 14)
+        local c2 = new("Frame", {Size = UDim2.new(0.5, -7, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2}, cols)
+        vlist(c2, 14)
         colList = {c1, c2}
     end
     local t = setmetatable({name = name, btn = btn, ic = ic, lb2 = lb2, bar = bar, page = page, scroll = scroll,
@@ -2150,7 +2150,7 @@ local function addTab(name, iconKey, single)
 end
 local function sectionLabel(parent, text, order)
     local l = mkLabel(parent, string.upper(text), 10, T.dim, F_BOLD)
-    l.Size = UDim2.new(1, 0, 0, 14)
+    l.Size = UDim2.new(1, 0, 0, 16)
     l.LayoutOrder = order or 1
     l.TextTruncate = Enum.TextTruncate.AtEnd
     new("UIPadding", {PaddingLeft = UDim.new(0, 4)}, l)
@@ -2165,15 +2165,15 @@ function Tab:Group(titleText, col)
     self.load[col] = self.load[col] + 1.5
     local holder = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1}, self.cols[col])
-    vlist(holder, 7)
+    vlist(holder, 8)
     sectionLabel(holder, titleText, 1)
     local card = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundColor3 = T.card, BorderSizePixel = 0, LayoutOrder = 2}, holder)
     round(card, 12)
     panel(card)
     outline(card).Transparency = 0.45
-    pad(card, 14, 13, 14, 13)
-    vlist(card, 10)
+    pad(card, 16, 14, 16, 14)
+    vlist(card, 12)
     return setmetatable({body = card, tab = self, order = 0, col = col, title = titleText}, Card)
 end
 function Tab:SelectSub(sub)
@@ -2195,20 +2195,20 @@ function Tab:Sub(name)
     if not self.subs then
         self.subs = {}
         self.cols[1].Parent.Visible = false
-        self.strip = new("Frame", {Size = UDim2.new(1, -PADL, 0, 26), Position = UDim2.fromOffset(PADL, 34), BackgroundTransparency = 1}, self.page)
-        vlist(self.strip, 6, Enum.FillDirection.Horizontal)
-        self.scroll.Position = UDim2.fromOffset(0, 66)
-        self.scroll.Size = UDim2.new(1, 0, 1, -66)
+        self.strip = new("Frame", {Size = UDim2.new(1, -PADL, 0, 30), Position = UDim2.fromOffset(PADL, 36), BackgroundTransparency = 1}, self.page)
+        vlist(self.strip, 8, Enum.FillDirection.Horizontal)
+        self.scroll.Position = UDim2.fromOffset(0, 76)
+        self.scroll.Size = UDim2.new(1, 0, 1, -76)
     end
     local frame = new("Frame", {Size = UDim2.new(1, -(PADL + PADR), 0, 0), Position = UDim2.fromOffset(PADL, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false}, self.scroll)
-    vlist(frame, 8, Enum.FillDirection.Horizontal)
-    local c1 = new("Frame", {Size = UDim2.new(0.5, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1}, frame)
-    vlist(c1, 10)
-    local c2 = new("Frame", {Size = UDim2.new(0.5, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2}, frame)
-    vlist(c2, 10)
-    local btn = new("TextButton", {Size = UDim2.fromOffset(#name * 7 + 24, 24), BackgroundColor3 = T.pill, BackgroundTransparency = 1,
+    vlist(frame, 14, Enum.FillDirection.Horizontal)
+    local c1 = new("Frame", {Size = UDim2.new(0.5, -7, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1}, frame)
+    vlist(c1, 14)
+    local c2 = new("Frame", {Size = UDim2.new(0.5, -7, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2}, frame)
+    vlist(c2, 14)
+    local btn = new("TextButton", {Size = UDim2.fromOffset(#name * 7 + 30, 28), BackgroundColor3 = T.pill, BackgroundTransparency = 1,
         Text = name, TextSize = 12, Font = F_BOLD, TextColor3 = T.dim, AutoButtonColor = false, LayoutOrder = #self.subs + 1}, self.strip)
-    round(btn, 12)
+    round(btn, 14)
     local sub = setmetatable({name = name, parentTab = self, cols = {c1, c2}, nextCol = 1, load = {0, 0}, frame = frame, btn = btn, scroll = self.scroll}, Tab)
     self.subs[#self.subs + 1] = sub
     local owner = self
@@ -2226,7 +2226,7 @@ function Card:nextOrder()
 end
 function Card:Toggle(id, txt, default, cb, color)
     local o = self:nextOrder()
-    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, LayoutOrder = o}, self.body)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = o}, self.body)
     indexFeature(self, txt, row)
     local lb = mkLabel(row, txt, 12, T.text)
     lb.Size = UDim2.new(1, color and -78 or -50, 1, 0)
@@ -2310,14 +2310,14 @@ function Card:Toggle(id, txt, default, cb, color)
     end
 end
 function Card:Slider(id, txt, min, max, default, step, cb, suffix)
-    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = self:nextOrder()}, self.body)
+    local row = new("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = self:nextOrder()}, self.body)
     indexFeature(self, txt, row)
     local lb = mkLabel(row, txt, 12, T.text)
     lb.Size = UDim2.new(1, -64, 0, 16)
     lb.TextTruncate = Enum.TextTruncate.AtEnd
     local val = mkLabel(row, "", 12, T.dim, F_MED, RIGHT)
     val.Size = UDim2.fromOffset(60, 16); val.Position = UDim2.new(1, -60, 0, 0)
-    local bar = new("Frame", {Size = UDim2.new(1, 0, 0, 4), Position = UDim2.fromOffset(0, 29), BackgroundColor3 = T.off, BorderSizePixel = 0}, row)
+    local bar = new("Frame", {Size = UDim2.new(1, 0, 0, 4), Position = UDim2.fromOffset(0, 32), BackgroundColor3 = T.off, BorderSizePixel = 0}, row)
     round(bar, 2)
     local fill = new("Frame", {Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0}, bar)
     round(fill, 2)
@@ -2326,7 +2326,7 @@ function Card:Slider(id, txt, min, max, default, step, cb, suffix)
         BackgroundColor3 = WHITE, BorderSizePixel = 0}, bar)
     new("UICorner", {CornerRadius = UDim.new(0.5, 0)}, knob)
     themeHooks[#themeHooks + 1] = function() knob.BackgroundColor3 = T.knob end
-    local hit = new("TextButton", {Size = UDim2.new(1, 0, 0, 26), Position = UDim2.fromOffset(0, 16), BackgroundTransparency = 1, Text = "", ZIndex = 2}, row)
+    local hit = new("TextButton", {Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 18), BackgroundTransparency = 1, Text = "", ZIndex = 2}, row)
     local value = default
     local function render(instant)
         local p = (value - min) / (max - min)
@@ -2445,18 +2445,26 @@ tMisc = addTab("Misc", "sliders")
 sideHeader("General")
 tSet = addTab("Settings", "gear")
 do
-    local sA, sC, sM = tSurv:Sub("Auto"), tSurv:Sub("Combat"), tSurv:Sub("Gerak")
+    -- Survivor: umum dulu, sisanya dipecah per item/karakter biar ga numpuk
+    -- (pake tabel, bukan local satu-satu: batas 200 local per chunk)
+    local sv = {}
+    for _, n in ipairs({"Auto", "Gerak", "Dagger", "Twist of Fate", "Riot Shield"}) do sv[n] = tSurv:Sub(n) end
     tSurv.route = {
-        ["Auto skill check"] = sA, ["Auto Play (survivor)"] = sA,
-        ["Auto parry (Dagger)"] = sC, ["Auto parry - lanjutan"] = sC,
-        ["Silent aim (Twist of Fate)"] = sC, ["Silent aim: tracer"] = sC, ["Silent aim: crosshair instan"] = sC,
-        ["Movement"] = sM, default = sA,
+        ["Auto skill check"] = sv.Auto, ["Auto Play (survivor)"] = sv.Auto,
+        ["Movement"] = sv.Gerak,
+        ["Auto parry (Dagger)"] = sv.Dagger, ["Auto parry - lanjutan"] = sv.Dagger,
+        ["Silent aim (Twist of Fate)"] = sv["Twist of Fate"], ["Silent aim: tracer"] = sv["Twist of Fate"], ["Silent aim: crosshair instan"] = sv["Twist of Fate"],
+        ["Riot Shield"] = sv["Riot Shield"], default = sv.Auto,
     }
-    local kV, kC, kI = tKill:Sub("Veil"), tKill:Sub("Combat"), tKill:Sub("Info")
+    -- Killer: tab sendiri per killer (Hidden, Stalker, Veil), fitur lintas killer di "Umum"
+    local kl = {}
+    for _, n in ipairs({"Umum", "Hidden", "Stalker", "Veil"}) do kl[n] = tKill:Sub(n) end
     tKill.route = {
-        ["Silent Veil (tombak)"] = kV, ["Veil lock"] = kV,
-        ["Killer extras"] = kC, ["Hidden lock (skill 1)"] = kC, ["Aimlock basic attack"] = kC,
-        ["Prediksi killer berikutnya"] = kI, default = kC,
+        ["Semua Killer"] = kl.Umum, ["Aimlock basic attack"] = kl.Umum, ["Prediksi killer berikutnya"] = kl.Umum,
+        ["Hidden lock (skill 1)"] = kl.Hidden, ["Hidden combo (loncat + dash)"] = kl.Hidden,
+        ["Stalker"] = kl.Stalker,
+        ["Silent Veil (tombak)"] = kl.Veil, ["Veil lock"] = kl.Veil,
+        default = kl.Umum,
     }
     local mV, mP, mF = tMisc:Sub("View"), tMisc:Sub("Performa"), tMisc:Sub("Fun")
     tMisc.route = {
@@ -6100,7 +6108,7 @@ xpcall(function()
         nsd = false,
     }
     S.ke = KE
-    local cKE = tKill:Group("Killer extras", 1)
+    local cKE = tKill:Group("Stalker", 1)
 
     -- Log spy 2026-11-26 (Stalker asli, 61 entri): client TIDAK PERNAH ngirim StartStalking/UpdateStalking. Yang asli:
     --   tahan M2 -> StalkHold(true) diulang tiap ~0.52 detik, SATU argumen boolean, TANPA target.
@@ -6200,8 +6208,10 @@ xpcall(function()
         if not v then stalkRelease() end
     end)
     cKE:Slider("KE_StalkRange", "Jarak stalk", 50, 400, 150, 10, function(v) KE.stalkRange = v end, "m")
-    cKE:Toggle("KE_NSD", "No Slowdown Killer", false, function(v) KE.nsd = v end)
-    cKE:Label("Fitur ini cuma aktif pas role lo Killer.")
+    cKE:Label("Tahan M2 otomatis ke survivor terdekat di jarak stalk. Cuma aktif pas role lo Killer.")
+    KE.gen = tKill:Group("Semua Killer", 1) -- field, bukan local baru (batas 200 local per chunk)
+    KE.gen:Toggle("KE_NSD", "No Slowdown Killer", false, function(v) KE.nsd = v end)
+    KE.gen:Label("Fitur ini cuma aktif pas role lo Killer.")
 
     -- ===== Hidden lock (skill 1 / dash) =====
     -- Dasar: log recon Hidden 2026-12-03 (hidden_recon.txt, 3x dash).
@@ -6474,12 +6484,13 @@ xpcall(function()
     cHL:Slider("HL_Cone", "Sudut cari target", 40, 360, 140, 10, function(v) HL.cone = v end, "der")
     cHL:Slider("HL_Hold", "Durasi lock kamera", 0.8, 2.5, 1.5, 0.1, function(v) HL.hold = v end, "dtk")
     cHL:Label("Pencet skill 1: kamera (yaw) ngunci ke survivor yang dikejar / terdekat di depan.")
-    cHL:Toggle("HL_Combo", "Tombol combo (loncat+dash)", false, function(v)
+    HL.cg = tKill:Group("Hidden combo (loncat + dash)", 2)
+    HL.cg:Toggle("HL_Combo", "Tombol combo (loncat+dash)", false, function(v)
         CB.on = v
         cbBuild()
     end)
-    cHL:Slider("HL_ComboDelay", "Jeda loncat > dash", 0, 1.5, 0.15, 0.05, function(v) CB.delay = v end, "dtk")
-    cHL:Label("Tombol COMBO bisa digeser: loncat, jeda, dash. Arahin kamera ke atas dulu.")
+    HL.cg:Slider("HL_ComboDelay", "Jeda loncat > dash", 0, 1.5, 0.15, 0.05, function(v) CB.delay = v end, "dtk")
+    HL.cg:Label("Tombol COMBO bisa digeser: loncat, jeda, dash. Arahin kamera ke atas dulu.")
     -- toggle yang ngirim input ga ikut disimpan di config (selalu mati pas script dimuat)
     Reg["HL_Combo"] = nil
 
