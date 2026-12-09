@@ -8529,7 +8529,7 @@ cMenu:Label("RightShift = buka/tutup menu. Di HP: tap logo. Setelan kesimpen oto
 -- Dibalikin server: pengguna Jin lain di server Roblox yang sama, pengumuman (kalau ada), versi terbaru.
 local cNet = tSet:Group("Online", 1)
 do
-    local NET_URL = "http://163.52.135.176:10316" -- alamat panel lo (HTTP biasa: jangan kirim apa pun yang rahasia lewat sini)
+    local NET_URL = "https://hihukurkurbangetniyee.kiospanel.my.id" -- subdomain panel (HTTPS otomatis dari KiosPanel, diteruskan ke port 10316)
     local NET_VER = "v3-ui"                        -- ganti tiap rilis; server nampilin notif "versi baru" kalau config.json -> latest beda
     local NET_FILE = "jin_net.json"
     local HB = 60
