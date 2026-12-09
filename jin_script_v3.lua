@@ -8558,6 +8558,12 @@ do
         if code ~= 200 or type(res.Body) ~= "string" then return fail("HTTP " .. tostring(code)) end
         local okJ, d = pcall(function() return HttpService:JSONDecode(res.Body) end)
         if not okJ or type(d) ~= "table" or d.ok ~= true then return fail("balasan server ga valid") end
+        if d.banned == true then -- akun ini di-ban admin: tampilkan alasan lalu tutup script
+            N.ok, N.why, N.on = false, "akun di-ban", false
+            notify("Banned", tostring(d.reason or "Akses dicabut"):sub(1, 120))
+            task.delay(3, function() cleanup() end)
+            return false
+        end
         N.ok, N.why = true, nil
         N.peers = type(d.peers) == "table" and d.peers or {}
         local nt = d.notice
@@ -8589,7 +8595,7 @@ do
         paint()
     end)
     lblNet = cNet:Label("Online: nunggu")
-    cNet:Label("Yang dikirim: UserId, username, versi script, placeId, jobId. Server ga nyimpen IP. Matiin toggle ini buat berhenti kirim.")
+    cNet:Label("Yang dikirim: UserId, username, versi script, placeId, jobId. IP kamu ga disimpen; server cuma nyimpen sidik IP (hash) dari akun yang di-ban admin. Matiin toggle ini buat berhenti kirim.")
     task.spawn(function()
         loadAck()
         task.wait(5) -- biar menu kelar dibangun dulu
