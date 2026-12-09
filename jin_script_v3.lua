@@ -1809,10 +1809,15 @@ end
 Reg = {}
 CFG_FILE = "jin_config.json"
 loading, dirty = true, false
+local cfgWarned = false
 local function saveConfig()
     if not writefile then return end
     local data = {}
-    for id, r in pairs(Reg) do data[id] = r.get() end
+    for id, r in pairs(Reg) do
+        local okG, v = pcall(r.get)
+        if okG then data[id] = v
+        elseif not cfgWarned then cfgWarned = true warn("[jin] config: gagal baca '" .. tostring(id) .. "' -> " .. tostring(v)) end
+    end
     pcall(function() writefile(JH.dir("config") .. CFG_FILE, HttpService:JSONEncode(data)) end)
 end
 local function touch()
@@ -2294,7 +2299,12 @@ function Card:Toggle(id, txt, default, cb, color)
             if pop.Visible then fadeIn(pop, 0.18) end
         end))
         Reg[color.id] = {
-            get = function() return {math.floor(col.R * 255 + 0.5), math.floor(col.G * 255 + 0.5), math.floor(col.B * 255 + 0.5)} end,
+            get = function()
+                local c = col
+                if typeof(c) ~= "Color3" then c = color.default end
+                if typeof(c) ~= "Color3" then c = Color3.new(1, 1, 1) end
+                return {math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)}
+            end,
             set = function(v) if type(v) == "table" and #v == 3 then setColor(Color3.fromRGB(v[1], v[2], v[3])) end end,
         }
     end
@@ -3036,12 +3046,14 @@ do local function parryInit()
     S.parry.circShow = 60
     -- Semua penyetelan manual dibuang: jarak zona = panjang lunge killer (atribut) / zona bawaan, waktu tembak dihitung otomatis
     -- dari jeda anim->hit yang dipelajari + ping + startup parry, arah = jalur lunge killer. Tinggal nyalain.
+    local stLbl = cPar:Label("Status: OFF")
     cPar:Toggle("PAR_Notif", "Notif kalau parry gagal", true, function(v) S.parry.notifFail = v end)
     cPar:Toggle("PAR_Circle", "Garis zona parry", true, function(v) S.parry.circle = v end,
         {id = "PAR_CircleCol", default = S.parry.color, cb = function(c) S.parry.color = c end})
     local cParX = tSurv:Group("Auto parry - lanjutan", 2)
     cParX:Toggle("PAR_Log", "Catat log parry (debug)", false, function(v) PARRY_LOG = v end)
 
+    local learned, recent, nopar, stats, idReach, idLag = {}, {}, {}, {}, {}, {}
     local PFILE = JH.dir("config") .. "jin_parry_btn.json" -- cuma nyimpen tombol/key parry; data animasi ga ditulis ke file
     local pDirty = false
     local function pWrite()
