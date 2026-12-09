@@ -8524,6 +8524,89 @@ cMenu:Button("Reset config", function()
 end)
 cMenu:Button("Unload Jìn Script", function() cleanup() end)
 cMenu:Label("RightShift = buka/tutup menu. Di HP: tap logo. Setelan kesimpen otomatis.")
+-- ===== Online (JinNet): catat pengguna Jin, pengumuman, info versi baru =====
+-- Server: jinnet-server/server.js. Yang dikirim tiap ~60 dtk: UserId, username, versi script, placeId, jobId. IP ga disimpen server.
+-- Dibalikin server: pengguna Jin lain di server Roblox yang sama, pengumuman (kalau ada), versi terbaru.
+local cNet = tSet:Group("Online", 1)
+do
+    local NET_URL = "http://163.52.135.176:10316" -- alamat panel lo (HTTP biasa: jangan kirim apa pun yang rahasia lewat sini)
+    local NET_VER = "v3-ui"                        -- ganti tiap rilis; server nampilin notif "versi baru" kalau config.json -> latest beda
+    local NET_FILE = "jin_net.json"
+    local HB = 60
+    S.net = {on = true, ok = false, why = "belum jalan", peers = {}, ack = 0, kick = false}
+    local N = S.net
+    local httpReq = (syn and syn.request) or request or http_request or (http and http.request)
+    local lblNet, paint
+    local function loadAck()
+        local p = findFile(NET_FILE)
+        if p and readfile then
+            local ok, d = pcall(function() return HttpService:JSONDecode(readfile(p)) end)
+            if ok and type(d) == "table" and tonumber(d.ack) then N.ack = tonumber(d.ack) end
+        end
+    end
+    local function saveAck()
+        if writefile then pcall(writefile, JH.dir("config") .. NET_FILE, HttpService:JSONEncode({ack = N.ack})) end
+    end
+    local function fail(why) N.ok, N.why = false, why return false end
+    local function beat()
+        if not httpReq then return fail("executor ga punya fungsi HTTP") end
+        local body = HttpService:JSONEncode({uid = lp.UserId, name = lp.Name, ver = NET_VER, place = game.PlaceId, job = game.JobId, ack = N.ack})
+        local okR, res = pcall(httpReq, {Url = NET_URL .. "/hb", Method = "POST", Headers = {["Content-Type"] = "application/json"}, Body = body})
+        if not okR or type(res) ~= "table" then return fail("request gagal") end
+        local code = res.StatusCode or res.status_code
+        if code == 429 then return fail("kena rate limit server") end
+        if code ~= 200 or type(res.Body) ~= "string" then return fail("HTTP " .. tostring(code)) end
+        local okJ, d = pcall(function() return HttpService:JSONDecode(res.Body) end)
+        if not okJ or type(d) ~= "table" or d.ok ~= true then return fail("balasan server ga valid") end
+        N.ok, N.why = true, nil
+        N.peers = type(d.peers) == "table" and d.peers or {}
+        local nt = d.notice
+        if type(nt) == "table" and tonumber(nt.id) and tonumber(nt.id) > N.ack then
+            N.ack = tonumber(nt.id)
+            saveAck()
+            notify(tostring(nt.title or "Jin"):sub(1, 60), tostring(nt.text or ""):sub(1, 200))
+        end
+        if type(d.latest) == "string" and d.latest ~= "" and d.latest ~= NET_VER and N.lastLatest ~= d.latest then
+            N.lastLatest = d.latest
+            notify("Update", "Versi baru: " .. d.latest .. " (kamu pakai " .. NET_VER .. ")")
+        end
+        return true
+    end
+    paint = function()
+        if not lblNet then return end
+        if not N.on then lblNet.Text = "Online: mati" return end
+        if not N.ok then lblNet.Text = "Online: belum nyambung (" .. tostring(N.why) .. ")" return end
+        local names = {}
+        for i, p in ipairs(N.peers) do
+            if i > 3 then break end
+            names[#names + 1] = tostring(p.name)
+        end
+        lblNet.Text = ("Online: nyambung | pengguna Jin lain di server ini: %d%s"):format(#N.peers, #names > 0 and (" (" .. table.concat(names, ", ") .. (#N.peers > 3 and ", ..." or "") .. ")") or "")
+    end
+    cNet:Toggle("NET_On", "Online: kirim ID ke server Jin", true, function(v)
+        N.on = v
+        if v then N.kick = true end
+        paint()
+    end)
+    lblNet = cNet:Label("Online: nunggu")
+    cNet:Label("Yang dikirim: UserId, username, versi script, placeId, jobId. Server ga nyimpen IP. Matiin toggle ini buat berhenti kirim.")
+    task.spawn(function()
+        loadAck()
+        task.wait(5) -- biar menu kelar dibangun dulu
+        local wait = HB
+        while running do
+            if N.on then
+                wait = beat() and HB or math.min(wait * 2, 300) -- gagal: jeda dobel sampai 5 menit, ga nge-spam
+            else
+                wait = HB
+            end
+            paint()
+            local t = 0
+            N.kick = false
+            while running and t < wait and not N.kick do task.wait(1) t = t + 1 end
+        end
+    end)
+end
 do
     -- Profil setelan: 3 slot, nyimpen semua setelan (Reg) ke jin_profiles.json. Ukuran/rasio/tema menu ga ikut biar ganti profil ga ngubah tampilan.
     local PF_FILE = "jin_profiles.json"
